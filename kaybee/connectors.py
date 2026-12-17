@@ -109,7 +109,7 @@ def _omissions(values):
     return size
 
 
-def _size(item):
+def capture_size(item):
     if type(item) is not Capture or type(item.raw) is not bytes or not item.raw:
         raise Failure("invalid")
     check_safe(item.raw)
@@ -133,7 +133,7 @@ def _size(item):
 
 def validate(capture: Capture) -> None:
     """Check types, UTF-8, size and recognizable credentials without modifying the capture."""
-    _size(capture)
+    capture_size(capture)
 
 
 def collect(provider: Provider, ref: str | None, allowed, *, max_pages=MAX_PAGES
@@ -178,7 +178,7 @@ def collect(provider: Provider, ref: str | None, allowed, *, max_pages=MAX_PAGES
             raise Failure("incomplete")
         omissions.update(page.omissions)
         for item in page.items:
-            total += _size(item)
+            total += capture_size(item)
             segments += len(item.segments)
             if total > MAX_BYTES or segments > MAX_SEGMENTS:
                 raise Failure("incomplete")

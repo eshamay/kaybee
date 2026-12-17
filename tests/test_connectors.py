@@ -12,6 +12,7 @@ from kaybee import recovery, store
 from kaybee.connectors import Capture, Failure, Page, collect
 from kaybee.evidence import Invalid
 from kaybee.ingest import ingest, lookup
+from tests.museum import call
 
 
 def exercise(test, provider, changed_provider, ref, allowed, query, *, status="complete"):
@@ -45,10 +46,22 @@ def exercise(test, provider, changed_provider, ref, allowed, query, *, status="c
                 test.assertTrue(citation["extractor"])
                 return item, citation, raw
 
+        class Interrupted:
+            api = 1
+            listing = provider.listing
+
+            def read(self, reference, cursor, grant):
+                provider.read(reference, cursor, grant)
+                raise Failure("retry")
+
+        submit(Interrupted(), "first", initial["snapshot"], "retry")
+        with store.connection(root) as db:
+            test.assertEqual(recovery.describe(db)["through"], 0)
         first = submit(provider, "first", initial["snapshot"])
         old, old_cite, old_raw = capture(first)
         test.assertEqual(lookup(root, "first", kb_id)["receipts"], [dict(old, replayed=True)])
         submit(changed_provider, "first", initial["snapshot"], "conflict")
+        submit(changed_provider, "second", initial["snapshot"], "conflict")
         second = submit(changed_provider, "second", first["snapshot"])
         new, new_cite, new_raw = capture(second)
         test.assertEqual(old["source_id"], new["source_id"])
@@ -71,6 +84,10 @@ def exercise(test, provider, changed_provider, ref, allowed, query, *, status="c
                     test.assertEqual(read["citation"], cite)
                 answer = {"claims": [{"claim": "Two reports", "evidence": [old_cite, new_cite]}]}
                 test.assertEqual(store.verify(db, answer)["verified_citations"], 2)
+            for cite in (old_cite, new_cite):
+                fresh = call(path, "passage", "--kb-id", kb_id, "--revision", cite["revision"],
+                             "--bytes", f"{cite['start']}:{cite['end']}")
+                test.assertEqual(fresh["result"]["citation"], cite)
 
 
 A = Capture("a", "sample:a", "source a", "application/octet-stream", b"\x00\xffone",

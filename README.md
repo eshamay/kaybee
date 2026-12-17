@@ -27,7 +27,7 @@ Keep your original files. Kaybee reads each input into memory and stores a local
 
 **This version creates and opens schema 3 databases.** Keep schema 1 and 2 collections with their matching reader. There is no automatic migration or synchronization.
 
-The [connector API](docs/connectors.md) accepts a read-only provider from a Python caller. It keeps originals and searchable extractions together, including native locations and gaps.
+The [connector API](docs/connectors.md) supports Slack, static web pages and linked documents, PDF, Google Docs, Sheets and Drive. Python callers supply authorized read access. PDF extraction accepts a page reader or an explicitly selected Poppler installation. It keeps originals and searchable extractions together, including native locations and gaps.
 
 ## Run the tests
 
