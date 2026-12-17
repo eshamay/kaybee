@@ -19,7 +19,7 @@ Kaybee stores a copy of each accepted source in a local SQLite database. Search 
 | Revision | One immutable capture | Reopen the captured bytes independently of search ranking. |
 | Byte range | One revision | Identify a precise span, including its start and excluding its end. |
 
-The CLI keeps its version 1 JSON envelope. Schema 2 adds receipt and source identities, predecessor and derivation links, effective intervals and integrity checks. Unsupported database versions fail before mutation. There is no in-place migration.
+The CLI keeps its version 1 JSON envelope. Schema 2 adds receipt and source identities, predecessor and derivation links, effective intervals and integrity checks. Schema 3 adds connected captures, including binary originals, extraction records, locations, operation digests and omissions. Each connected batch shares one committed snapshot. Unsupported database versions fail before mutation. There is no in-place migration.
 
 A fresh key creates a distinct receipt. A correction must identify a revision in the named logical source. Several successors can cite the same predecessor. A derivation link records a retelling independently of correction history. Repeated text and matching locators provide no proof of independent corroboration.
 
@@ -37,7 +37,9 @@ Selection precedes matching. If a correction omits a word from an earlier notice
 
 Paragraphs and Markdown headings guide splitting. Long blocks use windows of up to 1,024 bytes with about 96 bytes of overlap. The splitter adjusts window edges to avoid cutting through a UTF-8 character. Overlapping results can describe the same evidence.
 
-Search takes up to 48 distinct query words, combines them with OR and ranks the matches by BM25. Passage ID breaks ties. The reader compares returned index text against the corresponding stored bytes. Search covers received text only. An empty result cannot establish that a fact is false.
+Search takes up to 48 distinct query words, combines them with OR and ranks the matches by BM25. Passage ID breaks ties. The reader compares returned index text against the corresponding stored bytes. Search covers supplied text and stored extractions. Each connected passage stays within one native segment. An empty result cannot establish that a fact is false.
+
+For connected evidence, the inventory covers the capture metadata and original digest. Inventory checks rehash binary originals. Full audits also rehash extracted text. Rebuild uses the recorded text and location boundaries offline.
 
 The durable inventory hashes the collection identity, purpose and ordered receipt metadata including every source digest. A separate checksum binds that inventory to the active token. Writes and full validation rehash the original bytes. A full validation also checks SQLite integrity, foreign keys and passages regenerated from each source.
 

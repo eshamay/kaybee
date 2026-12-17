@@ -125,7 +125,7 @@ def run(args):
             "version": VERSION, "operation": op, "kb_id": meta["id"], "snapshot": meta["snapshot"],
             "coverage": {"sources": db.execute("SELECT count(*) FROM sources").fetchone()[0],
                          "passages": health["passages"], "index_healthy": health["healthy"],
-                         "scope": "Received text only. Semantic coverage unassessed."},
+                         "scope": "Stored text and extractions only. Semantic coverage unassessed."},
             "warnings": warnings,
             "truncated": bool(result.get("offset")) or result.get("next_offset") is not None,
             "result": result,

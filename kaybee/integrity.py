@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import sqlite3
 
+from . import captures
 from .evidence import Invalid, digest, passages
 
 INDEX_FORMAT = 1
@@ -51,6 +52,7 @@ def inventory(db, *, full):
             raise Invalid("Invalid revision history")
         sources[row["revision"]] = row["source_id"]
         feed(hasher, (row[field] for field in FIELDS))
+    captures.audit(db, lambda record: feed(hasher, record))
     return hasher.hexdigest()
 
 
@@ -140,7 +142,7 @@ def validate(db):
         JOIN search_index f ON p.id=f.rowid ORDER BY p.id
     """)
     for revision, data in db.execute("SELECT revision, content FROM sources ORDER BY sequence"):
-        for part in passages(data):
+        for part in captures.parts(db, revision, data):
             if tuple(next(actual, ())) != (revision, *part):
                 raise Invalid("Indexed passage differs from the source")
     if next(actual, None) is not None:
@@ -157,7 +159,8 @@ def rebuild(db, base):
         db.execute(f"DROP TABLE IF EXISTS {table}")
     create_index(db)
     for revision, data in db.execute("SELECT revision, content FROM sources ORDER BY sequence"):
-        index_source(db, revision, passages(data))
+        parts = captures.parts(db, revision, data) if captures.read(db, revision) else passages(data)
+        index_source(db, revision, parts)
     seal_index(db)
     result = validate(db)
     if result["inventory"] != before:

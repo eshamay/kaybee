@@ -8,11 +8,11 @@ import sqlite3
 import sys
 from uuid import uuid4
 
-from . import history, integrity
+from . import captures, history, integrity
 from .evidence import Invalid, context, digest, evidence, passages, read_file
 
 DATABASE = "kaybee.sqlite3"
-SCHEMA = 2
+SCHEMA = 3
 DDL = """
 BEGIN;
 CREATE TABLE kb (
@@ -26,10 +26,11 @@ CREATE TABLE sources (
     origin TEXT NOT NULL, received TEXT NOT NULL,
     effective_from TEXT, effective_until TEXT,
     derived_from TEXT REFERENCES sources(revision),
-    committed_snapshot TEXT UNIQUE NOT NULL,
+    committed_snapshot TEXT NOT NULL,
     sha256 TEXT NOT NULL, content BLOB NOT NULL
 );
-PRAGMA user_version = 2;
+""" + captures.DDL + """
+PRAGMA user_version = 3;
 """
 
 
@@ -143,11 +144,15 @@ def receipt(db, key):
         raise Invalid("Stored source digest mismatch")
     result = {k: row[k] for k in integrity.FIELDS if k not in ("sha256", "receipt_key")}
     return dict(result, key=key, bytes=len(row["content"]), source_sha256=row["sha256"],
-                passages=sum(1 for _ in passages(row["content"])))
+                passages=sum(1 for _ in captures.parts(db, row["revision"], row["content"])))
 
 
 def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
             effective_from=None, effective_until=None, derived_from=None):
+    if isinstance(key, str) and key.startswith(captures.PREFIX):
+        raise Invalid("Reserved receipt key")
+    if predecessor is not None and captures.read(db, predecessor):
+        raise Invalid("Connected evidence requires a connected successor")
     label(origin, "Origin")
     label(key, "Receipt key")
     history.interval(effective_from, effective_until)
@@ -169,7 +174,13 @@ def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
         raise Invalid("Supply a predecessor belonging to the selected source ID")
     if derived_from is not None:
         source(db, derived_from)
-    revision, token = uuid4().hex, uuid4().hex
+    return _append(db, data, origin, key, source_id, predecessor, effective_from,
+                   effective_until, derived_from)
+
+
+def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
+            effective_until=None, derived_from=None, *, capture=None, batch_token=None):
+    revision, token = uuid4().hex, batch_token or uuid4().hex
     db.execute("""
         INSERT INTO sources(source_id, revision, predecessor, receipt_id, receipt_key,
                             origin, received, effective_from, effective_until, derived_from,
@@ -178,9 +189,15 @@ def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
     """, (source_id, revision, predecessor, uuid4().hex, key, origin,
           datetime.now(timezone.utc).isoformat(), effective_from, effective_until, derived_from,
           token, digest(data), data))
-    integrity.index_source(db, revision, passages(data))
-    db.execute("UPDATE kb SET snapshot=?", (token,))
-    seal(db)
+    if capture is not None:
+        db.execute("INSERT INTO captures VALUES (?,?,?,?,?,?,?,?)", (revision, *capture))
+        parts = captures.parts(db, revision, data)
+    else:
+        parts = passages(data)
+    integrity.index_source(db, revision, parts)
+    if batch_token is None:
+        db.execute("UPDATE kb SET snapshot=?", (token,))
+        seal(db)
     return dict(receipt(db, key), replayed=False)
 
 
@@ -195,11 +212,20 @@ def source(db, revision):
     return row
 
 
+def original(db, revision):
+    """Return the verified input representation, including binary originals."""
+    integrity.check_records(db, full=True)
+    row = source(db, revision)
+    capture = captures.read(db, revision)
+    return capture["raw"] if capture else row["content"]
+
+
 def passage(db, revision, start, end):
+    integrity.check_records(db)
     row = source(db, revision)
     data = row["content"]
     cite = evidence(revision, data, start, end, row["sha256"])
-    return {"origin": row["origin"], "received": row["received"], "citation": cite,
+    return {"origin": row["origin"], "received": row["received"], "citation": captures.annotate(db, cite),
             "source_id": row["source_id"], "sequence": row["sequence"],
             "context": context(data, start, end)}
 
@@ -212,6 +238,7 @@ def search(db, query, limit, offset, **filters):
         raise Invalid("Use 1 to 48 distinct search words")
     # Only literal tokens reach FTS. Let a passage match a subset of the question.
     expression = " OR ".join(f'"{term}"' for term in terms)
+    integrity.check_records(db, full=True)
     selected = history.select(db, **filters)
     db.create_function("selected", 1, lambda rev: rev in selected)
     rows = db.execute("""
@@ -231,16 +258,17 @@ def search(db, query, limit, offset, **filters):
                                     "effective_from", "effective_until")}
         hits.append({**info, "effective_uncertain": selected[row["revision"]],
                      "origin": row["origin"], "received": row["received"],
-                     "heading": row["heading"], "citation": {
+                     "heading": row["heading"], "citation": captures.annotate(db, {
                          "revision": row["revision"], "start": row["start"], "end": row["end"],
                          "source_sha256": row["sha256"], "sha256": digest(row["original"]),
-                         "text": row["body"]}})
+                         "text": row["body"]})})
     return {"eligible_revisions": len(selected), "uncertain_revisions": sum(selected.values()),
             "match": "any literal term, ranked by BM25", "terms": terms, "hits": hits,
             "offset": offset, "next_offset": offset + limit if len(rows) > limit else None}
 
 
 def verify(db, answer):
+    integrity.check_records(db)
     if not isinstance(answer, dict) or set(answer) != {"claims"}:
         raise Invalid("Expected a citation map with a claims list")
     claims = answer["claims"]
@@ -259,7 +287,7 @@ def verify(db, answer):
             row = source(db, cite.get("revision"))
             expected = evidence(row["revision"], row["content"], cite.get("start"),
                                 cite.get("end"), row["sha256"])
-            if expected != cite:
+            if captures.annotate(db, expected) != cite:
                 raise Invalid(f"Citation {checked + 1} differs from original bytes or digest")
             checked += 1
     return {"claims": len(claims), "verified_citations": checked, "meaning_checked": False}

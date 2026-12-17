@@ -25,7 +25,9 @@ The [CLI walkthrough](docs/usage.md) shows how to verify a quotation, [record a 
 
 Keep your original files. Kaybee reads each input into memory and stores a local copy. It checks the full index on each request, so start with small collections. Keep sources, databases and backups out of version control.
 
-**This version creates and opens schema 2 databases.** Keep schema 1 collections with their matching reader. There is no automatic migration or synchronization.
+**This version creates and opens schema 3 databases.** Keep schema 1 and 2 collections with their matching reader. There is no automatic migration or synchronization.
+
+The [connector API](docs/connectors.md) accepts a read-only provider from a Python caller. It keeps originals and searchable extractions together, including native locations and gaps.
 
 ## Run the tests
 
