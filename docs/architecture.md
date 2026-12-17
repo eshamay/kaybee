@@ -14,18 +14,42 @@ Kaybee stores a copy of each accepted source in a local SQLite database. Search 
 | KB ID | Collection | Identify the opened database. |
 | Snapshot | Collection state | Check the expected state before receiving a file or following a search. |
 | Receipt key | One ingestion request | Recognize retries and reject changed inputs under the same key. |
-| Revision | One stored source | Reopen the captured bytes independently of search ranking. |
+| Receipt ID and sequence | Committed ingestion | Look up the original outcome and order receipts within this history. |
+| Source ID | Logical source | Group revisions through explicit predecessor selection. |
+| Revision | One immutable capture | Reopen the captured bytes independently of search ranking. |
 | Byte range | One revision | Identify a precise span, including its start and excluding its end. |
 
-The CLI accepts a new key as a distinct receipt, even for identical bytes. It makes no inference about independent corroboration or which capture supersedes another. A receipt stores the supplied origin, UTC receipt time, source digest and content.
+The CLI keeps its version 1 JSON envelope. Schema 2 adds receipt and source identities, predecessor and derivation links, effective intervals and integrity checks. Unsupported database versions fail before mutation. There is no in-place migration.
+
+A fresh key creates a distinct receipt. A correction must identify a revision in the named logical source. Several successors can cite the same predecessor. A derivation link records a retelling independently of correction history. Repeated text and matching locators provide no proof of independent corroboration.
 
 ## Receipt and retrieval
 
-The reader checks the input file and decodes UTF-8 before starting the write. The store opens a write transaction, checks for a retry and validates the expected snapshot for a new receipt. It inserts the source, passage ranges and FTS5 rows and changes the snapshot together. An exception before commit rolls the transaction back.
+The reader checks the input file and decodes UTF-8 before starting the write. The store uses an immediate SQLite transaction for receipt and rebuild. It checks the requested KB identity, validates existing records and recognizes an identical committed retry before checking the snapshot for a fresh receipt. A retry must match the bytes, origin, source selection, derivation and submitted interval. The source, passages, FTS5 rows, integrity checks and random snapshot token commit together. A failed transaction rolls back. Each read uses one SQLite snapshot.
+
+## Time and revision selection
+
+Search first selects revisions by receipt sequence or UTC receipt time. The default view retains the latest revision on each branch. History retains all eligible revisions. For an effective instant, Kaybee excludes reports outside their stated intervals. A definitely applicable successor hides its predecessors. An uncertain successor stays visible alongside earlier evidence. Kaybee preserves the submitted offset and precision and never infers an end from a receipt date.
+
+Selection precedes matching. If a correction omits a word from an earlier notice, that word cannot bring the superseded notice into the default view. Use history or a direct citation to inspect it. Coverage counts describe the whole collection. The search result also reports eligible and uncertain revision counts. BM25 uses statistics across the stored corpus, so new receipts can affect historical ranking. Pagination requires the same snapshot.
+
+## Search and integrity
 
 Paragraphs and Markdown headings guide splitting. Long blocks use windows of up to 1,024 bytes with about 96 bytes of overlap. The splitter adjusts window edges to avoid cutting through a UTF-8 character. Overlapping results can describe the same evidence.
 
 Search takes up to 48 distinct query words, combines them with OR and ranks the matches by BM25. Passage ID breaks ties. The reader compares returned index text against the corresponding stored bytes. Search covers received text only. An empty result cannot establish that a fact is false.
+
+The durable inventory hashes the collection identity, purpose and ordered receipt metadata including every source digest. A separate checksum binds that inventory to the active token. Writes and full validation rehash the original bytes. A full validation also checks SQLite integrity, foreign keys and passages regenerated from each source.
+
+The index records its format, snapshot generation, passage count and a digest over passage mappings, text and FTS5 token positions. A mismatch disables search and new receipts. Direct reads can still check a source and warn about degraded coverage. Rebuild recreates the derived tables in receipt order in a single transaction and compares the durable inventory before commit.
+
+These checks assume a trusted local filesystem. An actor able to rewrite the database could also rewrite its checksums. Requests scan the receipt metadata and index, so even a short result list can require work proportional to the collection.
+
+## Recovery
+
+Online backup copies a pinned read transaction through SQLite. Kaybee reopens the copy and checks the schema, identity, snapshot, cutoff, inventory and source hashes before publishing it with a manifest. Restore verifies the supplied backup file digest and manifest, checks the copy and assigns a fresh active token. It reopens the result to compare the receipt inventory. The backup file hash and restored file hash can differ because the token changes.
+
+Each operation uses a fresh directory and publishes the verified database by creating a hard link inside that directory. The filesystem must support hard links. A failed operation can leave an incomplete directory. Neither operation switches the active path. The original inputs and unrelated owner files stay outside the backup.
 
 ## Evidence checks
 
@@ -40,5 +64,10 @@ The verifier reads the revision again and reconstructs the expected citation fro
 | [CLI](../kaybee/__main__.py) | Parse requests and produce versioned JSON responses. |
 | [Evidence](../kaybee/evidence.py) | Read files, split text safely and construct byte ranges. |
 | [Store](../kaybee/store.py) | Manage SQLite, receipt keys, search and citation checks. |
+| [History](../kaybee/history.py) | Select revisions and evaluate time intervals. |
+| [Integrity](../kaybee/integrity.py) | Audit durable records and rebuild search. |
+| [Recovery](../kaybee/recovery.py) | Copy, verify and restore a selected snapshot. |
+| [Revision tests](../tests/test_revisions.py) | Check correction history, ambiguous dates and retries. |
+| [Recovery tests](../tests/test_recovery.py) | Observe failed writes, corruption and restored copies. |
 | [Museum example](../tests/museum.py) | Reopen evidence in fresh processes and check original bytes. |
 | [Regression suite](../tests/test_milestone1.py) | Exercise invalid input, retries, transaction rollback and citation failures. |

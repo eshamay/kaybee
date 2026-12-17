@@ -8,27 +8,28 @@ import sqlite3
 import sys
 from uuid import uuid4
 
+from . import history, integrity
 from .evidence import Invalid, context, digest, evidence, passages, read_file
 
 DATABASE = "kaybee.sqlite3"
-SCHEMA = 1
+SCHEMA = 2
 DDL = """
 BEGIN;
 CREATE TABLE kb (
-    id TEXT PRIMARY KEY, purpose TEXT NOT NULL, snapshot TEXT NOT NULL
+    id TEXT PRIMARY KEY, purpose TEXT NOT NULL, snapshot TEXT NOT NULL, state_digest TEXT NOT NULL
 );
 CREATE TABLE sources (
-    revision TEXT PRIMARY KEY, receipt_key TEXT UNIQUE NOT NULL,
+    sequence INTEGER PRIMARY KEY,
+    source_id TEXT NOT NULL, revision TEXT UNIQUE NOT NULL,
+    predecessor TEXT REFERENCES sources(revision),
+    receipt_id TEXT UNIQUE NOT NULL, receipt_key TEXT UNIQUE NOT NULL,
     origin TEXT NOT NULL, received TEXT NOT NULL,
+    effective_from TEXT, effective_until TEXT,
+    derived_from TEXT REFERENCES sources(revision),
+    committed_snapshot TEXT UNIQUE NOT NULL,
     sha256 TEXT NOT NULL, content BLOB NOT NULL
 );
-CREATE TABLE passages (
-    id INTEGER PRIMARY KEY, revision TEXT NOT NULL REFERENCES sources,
-    start INTEGER NOT NULL, end INTEGER NOT NULL, heading TEXT NOT NULL,
-    UNIQUE(revision, start)
-);
-CREATE VIRTUAL TABLE search_index USING fts5(body);
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 """
 
 
@@ -72,8 +73,11 @@ def initialize(root, purpose):
         pass
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
+            db.row_factory = sqlite3.Row
             db.executescript(DDL)
-            db.execute("INSERT INTO kb VALUES (?, ?, ?)", (uuid4().hex, purpose, uuid4().hex))
+            db.execute("INSERT INTO kb VALUES (?, ?, ?, '')", (uuid4().hex, purpose, uuid4().hex))
+            integrity.create_index(db)
+            seal(db)
             db.commit()
     except Exception:
         # Only clean the empty root we created, never an existing KB.
@@ -83,19 +87,23 @@ def initialize(root, purpose):
 
 
 @contextmanager
-def connection(root, *, write=False):
+def connection(root, *, write=False, expected_id=None):
     path = location(root)
     if path.is_symlink() or not path.is_file():
         raise Invalid("No regular Kaybee database at the selected root")
+    if write and (path.parent / "manifest.json").exists():
+        raise Invalid("Restore the backup to a new location before writing")
     mode = "rw" if write else "ro"
-    with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True)) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=1.0)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
-            raise Invalid("Unsupported KB schema")
+            raise Invalid("Unsupported KB schema. Keep the original and use its matching reader")
         if db.execute("SELECT count(*) FROM kb").fetchone()[0] != 1:
             raise Invalid("Invalid KB identity")
+        if expected_id is not None and metadata(db)["id"] != expected_id:
+            raise Invalid("Unexpected KB identity")
         yield db
         db.commit()
 
@@ -120,28 +128,60 @@ def prepare(path, origin, key):
     return data
 
 
-def receive(db, data, origin, key, base):
-    sha = digest(data)
+def seal(db):
+    checksum = integrity.inventory(db, full=True)
+    token = metadata(db)["snapshot"]
+    db.execute("UPDATE kb SET state_digest=?", (integrity.state_digest(token, checksum),))
+    integrity.seal_index(db)
+
+
+def receipt(db, key):
+    row = db.execute("SELECT * FROM sources WHERE receipt_key=?", (key,)).fetchone()
+    if not row:
+        raise Invalid("Unknown receipt key in this snapshot")
+    if not isinstance(row["content"], bytes) or digest(row["content"]) != row["sha256"]:
+        raise Invalid("Stored source digest mismatch")
+    result = {k: row[k] for k in integrity.FIELDS if k not in ("sha256", "receipt_key")}
+    return dict(result, key=key, bytes=len(row["content"]), source_sha256=row["sha256"],
+                passages=sum(1 for _ in passages(row["content"])))
+
+
+def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
+            effective_from=None, effective_until=None, derived_from=None):
+    label(origin, "Origin")
+    label(key, "Receipt key")
+    history.interval(effective_from, effective_until)
+    integrity.check_records(db, full=True)
     old = db.execute("SELECT * FROM sources WHERE receipt_key=?", (key,)).fetchone()
     if old:
-        if old["origin"] != origin or old["content"] != data or old["sha256"] != sha:
+        if (old["origin"] != origin or old["content"] != data or
+                old["predecessor"] != predecessor or old["derived_from"] != derived_from or
+                old["effective_from"] != effective_from or old["effective_until"] != effective_until or
+                (old["source_id"] if old["predecessor"] else None) != source_id):
             raise Invalid("Receipt key already used with different input")
-        revision, received = old["revision"], old["received"]
-    else:
-        check_base(db, base)
-        revision = uuid4().hex
-        received = datetime.now(timezone.utc).isoformat()
-        db.execute("INSERT INTO sources VALUES (?, ?, ?, ?, ?, ?)",
-                   (revision, key, origin, received, sha, data))
-        for start, end, heading, body in passages(data):
-            row = db.execute(
-                "INSERT INTO passages(revision,start,end,heading) VALUES (?, ?, ?, ?)",
-                (revision, start, end, heading))
-            db.execute("INSERT INTO search_index(rowid,body) VALUES (?, ?)", (row.lastrowid, body))
-        db.execute("UPDATE kb SET snapshot=?", (uuid4().hex,))
-    count = db.execute("SELECT count(*) FROM passages WHERE revision=?", (revision,)).fetchone()[0]
-    return {"key": key, "revision": revision, "origin": origin, "received": received,
-            "bytes": len(data), "source_sha256": sha, "passages": count, "replayed": bool(old)}
+        return dict(receipt(db, key), replayed=True)
+
+    check_base(db, base)
+    integrity.require_index(db)
+    if predecessor is None and source_id is None:
+        source_id = uuid4().hex
+    elif not predecessor or not source_id or source(db, predecessor)["source_id"] != source_id:
+        raise Invalid("Supply a predecessor belonging to the selected source ID")
+    if derived_from is not None:
+        source(db, derived_from)
+    revision, token = uuid4().hex, uuid4().hex
+    db.execute("""
+        INSERT INTO sources(source_id, revision, predecessor, receipt_id, receipt_key,
+                            origin, received, effective_from, effective_until, derived_from,
+                            committed_snapshot, sha256, content)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+    """, (source_id, revision, predecessor, uuid4().hex, key, origin,
+          datetime.now(timezone.utc).isoformat(), effective_from, effective_until, derived_from,
+          token, digest(data), data))
+    integrity.index_source(db, revision, passages(data))
+    db.execute("UPDATE kb SET snapshot=?", (token,))
+    seal(db)
+    return dict(receipt(db, key), replayed=False)
 
 
 def source(db, revision):
@@ -150,7 +190,7 @@ def source(db, revision):
     row = db.execute("SELECT * FROM sources WHERE revision=?", (revision,)).fetchone()
     if not row:
         raise Invalid("Unknown source revision")
-    if digest(row["content"]) != row["sha256"]:
+    if not isinstance(row["content"], bytes) or digest(row["content"]) != row["sha256"]:
         raise Invalid("Stored source digest mismatch")
     return row
 
@@ -160,10 +200,11 @@ def passage(db, revision, start, end):
     data = row["content"]
     cite = evidence(revision, data, start, end, row["sha256"])
     return {"origin": row["origin"], "received": row["received"], "citation": cite,
+            "source_id": row["source_id"], "sequence": row["sequence"],
             "context": context(data, start, end)}
 
 
-def search(db, query, limit, offset):
+def search(db, query, limit, offset, **filters):
     if not 1 <= limit <= 12 or not 0 <= offset < 2**63 - 1:
         raise Invalid("Limit must be 1 to 12 and offset must be nonnegative")
     terms = list(dict.fromkeys(re.findall(r"[^\W_]+", label(query, "Query"))))
@@ -171,24 +212,31 @@ def search(db, query, limit, offset):
         raise Invalid("Use 1 to 48 distinct search words")
     # Only literal tokens reach FTS. Let a passage match a subset of the question.
     expression = " OR ".join(f'"{term}"' for term in terms)
+    selected = history.select(db, **filters)
+    db.create_function("selected", 1, lambda rev: rev in selected)
     rows = db.execute("""
-        SELECT p.*, f.body, s.origin, s.received, s.sha256,
+        SELECT p.*, f.body, s.origin, s.received, s.sha256, s.source_id, s.sequence,
+               s.predecessor, s.derived_from, s.effective_from, s.effective_until,
                substr(s.content, p.start+1, p.end-p.start) AS original
         FROM search_index AS f JOIN passages p ON f.rowid=p.id
         JOIN sources s ON s.revision=p.revision
-        WHERE search_index MATCH ?
+        WHERE search_index MATCH ? AND selected(p.revision)
         ORDER BY bm25(search_index), p.id LIMIT ? OFFSET ?
     """, (expression, limit + 1, offset)).fetchall()
     hits = []
     for row in rows[:limit]:
         if row["body"].encode() != row["original"]:
             raise Invalid("Indexed passage differs from the source")
-        hits.append({"origin": row["origin"], "received": row["received"],
+        info = {k: row[k] for k in ("source_id", "sequence", "predecessor", "derived_from",
+                                    "effective_from", "effective_until")}
+        hits.append({**info, "effective_uncertain": selected[row["revision"]],
+                     "origin": row["origin"], "received": row["received"],
                      "heading": row["heading"], "citation": {
                          "revision": row["revision"], "start": row["start"], "end": row["end"],
                          "source_sha256": row["sha256"], "sha256": digest(row["original"]),
                          "text": row["body"]}})
-    return {"match": "any literal term, ranked by BM25", "terms": terms, "hits": hits,
+    return {"eligible_revisions": len(selected), "uncertain_revisions": sum(selected.values()),
+            "match": "any literal term, ranked by BM25", "terms": terms, "hits": hits,
             "offset": offset, "next_offset": offset + limit if len(rows) > limit else None}
 
 

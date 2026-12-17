@@ -21,9 +21,11 @@ The exercise creates a temporary database, receives three synthetic files and ru
 
 ## Use your own text
 
-The [CLI walkthrough](docs/usage.md) covers all six commands, from creating a collection to verifying a citation map. The [architecture](docs/architecture.md) explains source identity, search results and the limits of verification.
+The [CLI walkthrough](docs/usage.md) shows how to verify a quotation, [record a correction](docs/usage.md#record-a-correction) and [restore a backup](docs/usage.md#back-up-and-restore). The [architecture](docs/architecture.md) explains revision identity, historical queries and the limits of verification.
 
-Keep your original files. This early implementation reads each input into memory and stores a local copy. It has no built-in backup, synchronization or revision reconciliation. Keep databases and source documents out of version control.
+Keep your original files. Kaybee reads each input into memory and stores a local copy. It checks the full index on each request, so start with small collections. Keep sources, databases and backups out of version control.
+
+**This version creates and opens schema 2 databases.** Keep schema 1 collections with their matching reader. There is no automatic migration or synchronization.
 
 ## Run the tests
 
