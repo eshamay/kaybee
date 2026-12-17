@@ -1,0 +1,28 @@
+# Local research and working notes
+/.private/
+/research/
+/design/
+/planning/
+/milestones/
+/KICKOFF.md
+/HANDOFF.md
+/demo-data/
+
+# Knowledge bases and journals
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.bundle
+
+# Development environment
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.coverage
+.env
+.env.*
+.DS_Store

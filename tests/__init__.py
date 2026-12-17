@@ -1,0 +1,1 @@
+"""Kaybee acceptance tests."""
