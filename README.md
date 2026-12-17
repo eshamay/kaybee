@@ -25,7 +25,9 @@ The [CLI walkthrough](docs/usage.md) shows how to verify a quotation, [record a 
 
 Keep your original files. Kaybee reads each input into memory and stores a local copy. It checks the full index on each request, so start with small collections. Keep sources, databases and backups out of version control.
 
-**This version creates and opens schema 3 databases.** Keep schema 1 and 2 collections with their matching reader. There is no automatic migration or synchronization.
+**This version creates and opens schema 4 databases.** Keep schema 1, 2 and 3 collections with their matching readers. There is no automatic migration or synchronization.
+
+The [reconciliation walkthrough](docs/reconciliation.md) shows how to save a claim, inspect its exact premises and trace corrections. Search works without that preparation. Only the separate owner command records protected decisions.
 
 The [connector API](docs/connectors.md) supports Slack, static web pages and linked documents, PDF, Google Docs, Sheets and Drive. Python callers supply authorized read access. PDF extraction accepts a page reader or an explicitly selected Poppler installation. It keeps originals and searchable extractions together, including native locations and gaps.
 
@@ -33,6 +35,7 @@ The [connector API](docs/connectors.md) supports Slack, static web pages and lin
 
 ```sh
 python3 -B -m unittest discover -s tests -v
+python3 -B -m tests.gallery
 python3 -B -m kaybee --help
 ```
 

@@ -1,0 +1,106 @@
+{
+  "zone": "America/Los_Angeles",
+  "friday": "2026-05-08",
+  "order": [
+    [
+      "Hall",
+      "2026-05-01T08:00:00Z",
+      "Exhibit register. North Hall is a gallery in the museum."
+    ],
+    [
+      "Ship",
+      "2026-05-01T09:00:00Z",
+      "Vessel register. North Hall is a ship at Pier 6."
+    ],
+    [
+      "S1",
+      "2026-05-01T10:00:00Z",
+      "Bowl 7 is assigned to North Hall."
+    ],
+    [
+      "S2",
+      "2026-05-02T10:00:00Z",
+      "North Hall opens Friday. Case 4 stays covered."
+    ],
+    [
+      "S3",
+      "2026-05-02T11:00:00Z",
+      "Bowl 7 is in Case 4."
+    ],
+    [
+      "S4",
+      "2026-05-03T10:00:00Z",
+      "Friday tour includes a view of Bowl 7."
+    ],
+    [
+      "S5",
+      "2026-05-03T11:00:00Z",
+      "The tour leaflet promises Bowl 7."
+    ],
+    [
+      "Copy",
+      "2026-05-03T12:00:00Z",
+      "Friday tour includes a view of Bowl 7."
+    ],
+    [
+      "S2b",
+      "2026-05-05T10:00:00Z",
+      "Correction for Friday. Case 4 will be uncovered at noon."
+    ]
+  ],
+  "derived": {
+    "S5": "S4",
+    "Copy": "S4"
+  },
+  "predecessor": {
+    "S2b": "S2"
+  },
+  "branches": {
+    "missing": "S3",
+    "unlinked": [
+      [
+        "Log",
+        "2026-05-06T10:00:00Z",
+        "Amber tally, west gate."
+      ]
+    ],
+    "witnesses": [
+      [
+        "East",
+        "2026-05-08T20:00:00Z",
+        "I saw Case 4 covered at the museum at noon on May 8, 2026."
+      ],
+      [
+        "West",
+        "2026-05-08T21:00:00Z",
+        "I saw Case 4 uncovered at the museum at noon on May 8, 2026."
+      ]
+    ]
+  },
+  "questions": [
+    [
+      "Does an open hall prove a view?",
+      "Bowl Case tour"
+    ],
+    [
+      "How many independent tour promises?",
+      "leaflet view"
+    ],
+    [
+      "Which case might block the view?",
+      "Bowl Case"
+    ],
+    [
+      "What changed by May 5?",
+      "covered uncovered"
+    ],
+    [
+      "What did visitor Jo see?",
+      "Bowl tour visitor"
+    ],
+    [
+      "Does North Hall refer to the ship?",
+      "gallery vessel"
+    ]
+  ]
+}

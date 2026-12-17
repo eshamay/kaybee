@@ -8,11 +8,11 @@ import sqlite3
 import sys
 from uuid import uuid4
 
-from . import captures, history, integrity
+from . import actions, captures, history, integrity
 from .evidence import Invalid, context, digest, evidence, passages, read_file
 
 DATABASE = "kaybee.sqlite3"
-SCHEMA = 3
+SCHEMA = 4
 DDL = """
 BEGIN;
 CREATE TABLE kb (
@@ -29,8 +29,19 @@ CREATE TABLE sources (
     committed_snapshot TEXT NOT NULL,
     sha256 TEXT NOT NULL, content BLOB NOT NULL
 );
+CREATE TABLE actions (
+    sequence INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL,
+    base TEXT NOT NULL, route TEXT NOT NULL, payload TEXT NOT NULL,
+    digest TEXT NOT NULL, recorded TEXT NOT NULL, watermark INTEGER NOT NULL,
+    committed_snapshot TEXT UNIQUE NOT NULL
+);
+CREATE TABLE dependencies (
+    dependent TEXT NOT NULL, role TEXT NOT NULL, ref TEXT NOT NULL,
+    PRIMARY KEY (dependent, role, ref)
+);
+CREATE INDEX reverse_dependencies ON dependencies(ref, role, dependent);
 """ + captures.DDL + """
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 """
 
 
@@ -180,6 +191,8 @@ def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
 
 def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
             effective_until=None, derived_from=None, *, capture=None, batch_token=None):
+    if source_id in actions.withdrawn(db):
+        raise Invalid("Cannot extend a withdrawn source")
     revision, token = uuid4().hex, batch_token or uuid4().hex
     db.execute("""
         INSERT INTO sources(source_id, revision, predecessor, receipt_id, receipt_key,
@@ -187,7 +200,7 @@ def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
                             committed_snapshot, sha256, content)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (source_id, revision, predecessor, uuid4().hex, key, origin,
-          datetime.now(timezone.utc).isoformat(), effective_from, effective_until, derived_from,
+          actions.timestamp(db, datetime.now(timezone.utc)), effective_from, effective_until, derived_from,
           token, digest(data), data))
     if capture is not None:
         db.execute("INSERT INTO captures VALUES (?,?,?,?,?,?,?,?)", (revision, *capture))
@@ -240,6 +253,8 @@ def search(db, query, limit, offset, **filters):
     expression = " OR ".join(f'"{term}"' for term in terms)
     integrity.check_records(db, full=True)
     selected = history.select(db, **filters)
+    if not filters.get("history"):
+        actions.exclude_withdrawn(db, selected, filters.get("through"), filters.get("as_of"))
     db.create_function("selected", 1, lambda rev: rev in selected)
     rows = db.execute("""
         SELECT p.*, f.body, s.origin, s.received, s.sha256, s.source_id, s.sequence,

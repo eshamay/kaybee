@@ -70,6 +70,8 @@ python3 -B -m kaybee verify-citations --kb demo-data/museum --input demo-data/an
 
 Expect one claim, two verified citations and `meaning_checked: false`. Changing a quotation without changing the stored source should fail. A verified citation lets another reader check the interpretation independently.
 
+To save a reusable interpretation, follow [Reconcile evidence](reconciliation.md). Search and verification alone leave review ranges unchanged.
+
 ## Record a correction
 
 Continue in the collection above. Look up the original receipt if you lost the response. Use its `result.source_id` for `SOURCE`, its `result.revision` for `REV` and the top-level `kb_id` for `ID`. Use the latest `status` snapshot for `CURRENT`. The optional `--kb-id` check works on every command that opens a collection.

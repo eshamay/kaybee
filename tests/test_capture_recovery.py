@@ -83,7 +83,7 @@ class CaptureRecovery(unittest.TestCase):
     def test_schema_two_marker_refused_unchanged(self):
         path = self.root / store.DATABASE
         with closing(sqlite3.connect(path)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
             db.execute("PRAGMA user_version = 2")
         before = path.read_bytes()
         self.assertEqual(submit(self.root, self.kb_id, self.base, "first", ITEM)["status"], "invalid")

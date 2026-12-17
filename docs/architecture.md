@@ -23,6 +23,16 @@ The CLI keeps its version 1 JSON envelope. Schema 2 adds receipt and source iden
 
 A fresh key creates a distinct receipt. A correction must identify a revision in the named logical source. Several successors can cite the same predecessor. A derivation link records a retelling independently of correction history. Repeated text and matching locators provide no proof of independent corroboration.
 
+Schema 4 adds an ordered journal of draft and owner actions. Each entry stores the submitted records, a separate action key, the receipt count, UTC time and a digest covering the collection, base, key, route and ordered changes. The store refuses a clock behind the last receipt or action. The [reconciliation guide](reconciliation.md) describes the commands and their limits.
+
+## Claims and decisions
+
+Only earlier observations or exact claim revisions can supply premises. This ordering prevents circular support even when subjects form a cycle. Relationship traversal visits each subject once. A dependent keeps its original references when evidence changes. Stale premises block further traversal. The reverse index covers observations, derivations and all three evidence roles. Impact lists include historical dependents and require review.
+
+The CLI displays protected actions at a terminal before acquiring a write lock. The writer checks the reviewed digest and base again. A savepoint protects the batch even if a Python caller catches a write failure inside the transaction. Both the journal and the reverse links enter the durable inventory. Validation compares the links to the journal. Rebuild leaves both intact. Restoring a backup changes its active token, so an uncommitted proposal needs fresh review.
+
+Origin groups record declared provenance. A reader still assesses whether the sources are independent. A scoped owner choice preserves both subject IDs. Withdrawal applies to the entire logical source and blocks further revisions. History and exact citations retain the withdrawn evidence.
+
 ## Receipt and retrieval
 
 The reader checks the input file and decodes UTF-8 before starting the write. The store uses an immediate SQLite transaction for receipt and rebuild. It checks the requested KB identity, validates existing records and recognizes an identical committed retry before checking the snapshot for a fresh receipt. A retry must match the bytes, origin, source selection, derivation and submitted interval. The source, passages, FTS5 rows, integrity checks and random snapshot token commit together. A failed transaction rolls back. Each read uses one SQLite snapshot.
@@ -31,7 +41,7 @@ The reader checks the input file and decodes UTF-8 before starting the write. Th
 
 Search first selects revisions by receipt sequence or UTC receipt time. The default view retains the latest revision on each branch. History retains all eligible revisions. For an effective instant, Kaybee excludes reports outside their stated intervals. A definitely applicable successor hides its predecessors. An uncertain successor stays visible alongside earlier evidence. Kaybee preserves the submitted offset and precision and never infers an end from a receipt date.
 
-Selection precedes matching. If a correction omits a word from an earlier notice, that word cannot bring the superseded notice into the default view. Use history or a direct citation to inspect it. Coverage counts describe the whole collection. The search result also reports eligible and uncertain revision counts. BM25 uses statistics across the stored corpus, so new receipts can affect historical ranking. Pagination requires the same snapshot.
+Selection precedes matching. If a correction omits a word from an earlier notice, that word cannot bring the superseded notice into the default view. Use history or a direct citation to inspect it. Envelope coverage counts describe the whole collection. The search result also reports eligible and uncertain revision counts. BM25 uses statistics across the stored corpus, so new receipts can affect historical ranking. Pagination requires the same snapshot.
 
 ## Search and integrity
 
@@ -67,6 +77,10 @@ The verifier reads the revision again and reconstructs the expected citation fro
 | [Evidence](../kaybee/evidence.py) | Read files, split text safely and construct byte ranges. |
 | [Store](../kaybee/store.py) | Manage SQLite, receipt keys, search and citation checks. |
 | [History](../kaybee/history.py) | Select revisions and evaluate time intervals. |
+| [Actions](../kaybee/actions.py) | Check proposals, commit changes and audit dependencies. |
+| [Identity](../kaybee/identity.py) | Resolve names, follow derivations and subtract inspected ranges. |
+| [Claims](../kaybee/claims.py) | Project assertions, flag incompatible accounts and follow directed relationships. |
+| [Inquiry](../kaybee/inquiry.py) | Combine passage queries with scoped records, gaps and review needs. |
 | [Integrity](../kaybee/integrity.py) | Audit durable records and rebuild search. |
 | [Recovery](../kaybee/recovery.py) | Copy, verify and restore a selected snapshot. |
 | [Revision tests](../tests/test_revisions.py) | Check correction history, ambiguous dates and retries. |

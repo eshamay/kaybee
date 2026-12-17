@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import sqlite3
 
-from . import captures
+from . import actions, captures
 from .evidence import Invalid, digest, passages
 
 INDEX_FORMAT = 1
@@ -53,6 +53,7 @@ def inventory(db, *, full):
         sources[row["revision"]] = row["source_id"]
         feed(hasher, (row[field] for field in FIELDS))
     captures.audit(db, lambda record: feed(hasher, record))
+    actions.audit(db, lambda record: feed(hasher, record), len(sources))
     return hasher.hexdigest()
 
 

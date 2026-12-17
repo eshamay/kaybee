@@ -7,7 +7,7 @@
 
 ## Contract version 1
 
-The Python caller supplies a trusted read-only provider, a collection and a finite selection. The CLI can search and verify the saved text offline. Create a fresh schema 3 database. Keep older stores with their matching readers.
+The Python caller supplies a trusted read-only provider, a collection and a finite selection. The CLI can search and verify the saved text offline. Create a fresh schema 4 database. Keep older stores with their matching readers.
 
 ```python
 from kaybee import store
