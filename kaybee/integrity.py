@@ -7,6 +7,7 @@ import sqlite3
 from . import actions, captures
 from .evidence import Invalid, digest, passages
 
+_JSON = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
 INDEX_FORMAT = 1
 INDEX_DDL = (
     """CREATE TABLE passages (
@@ -28,7 +29,7 @@ FIELDS = ("sequence", "source_id", "revision", "predecessor", "receipt_id", "rec
 def feed(hasher, record):
     # JSON escapes embedded newlines, so each row has an unambiguous boundary.
     try:
-        encoded = json.dumps(tuple(record), ensure_ascii=False, separators=(",", ":")).encode()
+        encoded = _JSON.encode(tuple(record)).encode()
     except TypeError as exc:
         raise Invalid("Invalid stored field type") from exc
     hasher.update(encoded)
@@ -100,7 +101,13 @@ def fingerprint(db):
         if db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != count:
             raise Invalid("Index row count mismatch")
     for row in db.execute("SELECT term, doc, col, offset FROM temp.tokens ORDER BY term, doc, col, offset"):
-        feed(hasher, row)
+        # Emit the same compact JSON line without building an array encoder
+        # per token. Only the term needs escaping in a normal body posting.
+        term, doc, col, offset = row
+        if type(term) is str and type(doc) is int and col == "body" and type(offset) is int:
+            hasher.update(f'[{_JSON.encode(term)},{doc},"body",{offset}]\n'.encode())
+        else:
+            feed(hasher, row)
     return count, hasher.hexdigest()
 
 
