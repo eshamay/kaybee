@@ -99,6 +99,29 @@ def parser():
     return cli
 
 
+def _check_snapshot(db, args):
+    if args.operation not in {"receive", "apply", "owner"} and getattr(args, "base", None) is not None:
+        store.check_base(db, args.base)
+    if getattr(args, "offset", 0) and not args.base:
+        raise Invalid("Continuation needs the original --base snapshot")
+
+
+def _search(db, args):
+    try:
+        _check_snapshot(db, args)
+        health = integrity.require_index(db)
+        result = store.search(db, args.query, args.limit, args.offset,
+                              through=args.through, as_of=args.as_of, history=args.history,
+                              effective_at=args.effective_at, source_id=args.source_id)
+    except (ValueError, OSError, sqlite3.Error, OverflowError):
+        # Successful searches already audited all records and source bytes.
+        # On failure, give metadata damage its original precedence over pin,
+        # index, query and byte errors in this same read transaction.
+        integrity.check_records(db)
+        raise
+    return result, health
+
+
 def run(args):
     op = args.operation
     if op == "init":
@@ -124,12 +147,10 @@ def run(args):
     with store.connection(args.kb, write=op in {"receive", "rebuild", "apply", "owner"},
                           expected_id=getattr(args, "kb_id", None)) as db:
         # Writes and full audits check the entire durable inventory themselves.
-        if op in {"init", "status", "receipt", "search", "passage", "verify-citations", "action"}:
+        if op in {"init", "status", "receipt", "passage", "verify-citations", "action"}:
             integrity.check_records(db)
-        if op not in {"receive", "apply", "owner"} and getattr(args, "base", None) is not None:
-            store.check_base(db, args.base)
-        if getattr(args, "offset", 0) and not args.base:
-            raise Invalid("Continuation needs the original --base snapshot")
+        if op != "search":
+            _check_snapshot(db, args)
         warnings = []
         health = None
         if op == "receive":
@@ -163,10 +184,7 @@ def run(args):
         elif op in {"init", "status"}:
             result = {"purpose": store.metadata(db)["purpose"], "schema": store.SCHEMA}
         elif op == "search":
-            health = integrity.require_index(db)
-            result = store.search(db, args.query, args.limit, args.offset,
-                                  through=args.through, as_of=args.as_of, history=args.history,
-                                  effective_at=args.effective_at, source_id=args.source_id)
+            result, health = _search(db, args)
             if result["uncertain_revisions"]:
                 warnings.append("Effective time is uncertain for some eligible revisions")
         elif op == "passage":
