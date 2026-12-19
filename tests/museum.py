@@ -5,10 +5,11 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+PREFIX = "kaybee-test-"
 FIXTURES = {
     "S2": b"North Hall opens Friday. Case 4 stays covered.",
     "S3": b"Bowl 7 is in Case 4.",
@@ -18,6 +19,24 @@ QUESTIONS = (
     "Does North Hall opening on Friday establish that visitors can see inside Case 4?",
     "Which case might block the view of Bowl 7 on Friday?",
 )
+
+
+def workspace_parent():
+    # Resolve the system temporary directory before passing paths to the CLI.
+    parent = Path(gettempdir()).resolve(strict=True)
+    if parent.is_relative_to(ROOT):
+        raise ValueError("Set TMPDIR to a directory outside this checkout")
+    return parent
+
+
+def workspace():
+    return TemporaryDirectory(prefix=PREFIX, dir=workspace_parent())
+
+
+def require_workspace(folder):
+    if (folder.parent != workspace_parent() or not folder.name.startswith(PREFIX)
+            or folder.resolve(strict=True) != folder):
+        raise ValueError("Expected a disposable test workspace")
 
 
 def call(root, op, *args, fail=False):
@@ -103,5 +122,5 @@ def replay(folder, root, snapshot):
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory(dir=ROOT) as tmp:
+    with workspace() as tmp:
         replay(Path(tmp), *compare(Path(tmp)))

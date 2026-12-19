@@ -9,7 +9,13 @@ Kaybee is a local command-line tool for answering a practical question about a c
 
 Suppose a museum bulletin says the hall opens Friday and the display case stays covered. A search for the hall can surface both sentences. A writer can then cite the exception alongside the opening time. Kaybee checks that the cited bytes match. The writer decides what the evidence establishes.
 
-## Try it
+## Try the Codex plugin
+
+The [0.2.0 trial](docs/release.md) brings four skills to Codex CLI on a specific Apple silicon Mac toolchain. Use the [quickstart](docs/trial/QUICKSTART.md) from the extracted trial ZIP. Try the museum example, then ask a question across your own disposable text and Markdown. Keep originals elsewhere. Trial collections use K1 and have no supported backup, restore or migration path.
+
+For a local build from source, create an empty, private directory outside the checkout with mode 0700. Run `python3 -I -S -B tools/build_trial.py /absolute/path/to/private/new-build` with a new child path. Verify the adjacent SHA-256 file and unzip into a fresh directory. See the [plugin guide](docs/plugin.md) for runtime details.
+
+## Try the standalone CLI
 
 Run from the repository root with Python 3.11 or newer and SQLite FTS5. The CLI uses the Python standard library. No service, model or package installation is required.
 

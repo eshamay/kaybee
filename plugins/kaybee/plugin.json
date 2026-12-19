@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "kaybee",
+  "version": "0.2.0",
+  "description": "Ask questions across local text and Markdown, inspect exact quotations and draft with citations. For disposable trial collections only.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Kaybee"
+      }
+    }
+  }
+}

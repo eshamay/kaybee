@@ -1,51 +1,68 @@
 """Preserve original bytes. All public offsets are half-open byte ranges."""
 
-import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import stat
 
+from .validation import Invalid, MAX_SPAN, boundary, digest, evidence
+
 WINDOW = 1024
 OVERLAP = 96
-MAX_SPAN = 4096
 CONTEXT = 160
 
 
-class Invalid(ValueError):
-    """An invalid request or an unverifiable piece of evidence."""
+# JSON escapes C0. Also escape DEL, C1 and bidirectional display controls.
+_DISPLAY = {n: f"\\u{n:04x}" for n in (
+    *range(127, 160), 0x061c, 0x200e, 0x200f, *range(0x2028, 0x202f),
+    *range(0x2066, 0x2070))}
 
 
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
+def display_json(value, *, compact=True):
+    return json.dumps(value, ensure_ascii=False, indent=None if compact else 2,
+                      separators=(",", ":") if compact else None).translate(_DISPLAY)
 
 
-def read_file(path: Path) -> bytes:
-    if path.absolute() != path.resolve():
-        raise Invalid("Use an explicit input path without links or parent traversal")
+def physical(path):
+    """Reject traversal and links without looking up or printing their targets."""
+    path = Path(path).absolute()
+    current = Path(path.anchor)
+    for position, component in enumerate(path.parts[1:], 1):
+        current /= component
+        if (component == ".." or current.is_symlink()
+                or getattr(current, "is_junction", lambda: False)()):
+            raise Invalid(f"Unsafe path component {position} after the root. "
+                          "Use a physical path without links or parent traversal "
+                          "inside an approved local directory")
+    return path
+
+
+def private_file(path, mode="xb", **kwargs):
+    return open(path, mode, opener=lambda name, flags: os.open(name, flags, 0o600), **kwargs)
+
+
+def read_file(path: Path, *, limit=None) -> bytes:
+    path = physical(path)
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise Invalid("Input must be a regular file, not a link or device")
+    if limit is not None and before.st_size > limit:
+        raise Invalid(f"Local file exceeds {limit} bytes")
+
     def open_regular(name, flags):
         return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
 
     with open(path, "rb", opener=open_regular) as source:
         if not os.path.samestat(before, os.fstat(source.fileno())):
             raise Invalid("Input changed before reading")
-        data = source.read()
+        data = source.read(before.st_size + 1)
         after = os.fstat(source.fileno())
     for info in (before, path.lstat()):
         if (not os.path.samestat(info, after) or info.st_size != len(data)
                 or info.st_mtime_ns != after.st_mtime_ns or info.st_ctime_ns != after.st_ctime_ns):
             raise Invalid("Input changed during receipt. Retry with a stable file")
     return data
-
-
-def boundary(data, pos, step):
-    """Move an offset off UTF-8 continuation bytes."""
-    while 0 < pos < len(data) and data[pos] & 0xC0 == 0x80:
-        pos += step
-    return pos
 
 
 def passages(data):
@@ -67,19 +84,6 @@ def passages(data):
             heading = data[start:start + 128].split(b"\n", 1)[0].decode(errors="ignore").strip()
         else:
             start = match.end()
-
-
-def evidence(revision, data, start, end, source_hash):
-    if (type(start) is not int or type(end) is not int
-            or not 0 <= start < end <= len(data) or end - start > MAX_SPAN):
-        raise Invalid(f"Expected a nonempty byte range of at most {MAX_SPAN} bytes within the source")
-    if boundary(data, start, -1) != start or boundary(data, end, -1) != end:
-        raise Invalid("A byte offset splits a UTF-8 character")
-    part = data[start:end]
-    return {
-        "revision": revision, "start": start, "end": end,
-        "source_sha256": source_hash, "sha256": digest(part), "text": part.decode(),
-    }
 
 
 def context(data, start, end):
