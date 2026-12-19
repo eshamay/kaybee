@@ -104,18 +104,28 @@ def fingerprint(db):
     return count, hasher.hexdigest()
 
 
-def seal_index(db):
+def seal_index(db, *, health=None):
     db.execute("INSERT INTO search_index(search_index) VALUES ('integrity-check')")
     count, checksum = fingerprint(db)
-    db.execute("DELETE FROM index_state")
-    db.execute("INSERT INTO index_state SELECT ?, snapshot, ?, ? FROM kb",
-               (INDEX_FORMAT, count, checksum))
+    before = db.total_changes
+    deleted = db.execute("DELETE FROM index_state")
+    inserted = db.execute("INSERT INTO index_state SELECT ?, snapshot, ?, ? FROM kb",
+                          (INDEX_FORMAT, count, checksum))
+    # The writer holds the transaction. Reuse this scan only if replacing
+    # the state was the entire change since the scan (no trigger effects).
+    if (health is not None and deleted.rowcount == inserted.rowcount == 1
+            and db.total_changes == before + 2):
+        health.update(_index_health(db, (count, checksum)))
 
 
 def index_health(db):
+    return _index_health(db, None)
+
+
+def _index_health(db, sealed):
     try:
         generation = db.execute("SELECT snapshot FROM kb").fetchone()[0]
-        count, checksum = fingerprint(db)
+        count, checksum = fingerprint(db) if sealed is None else sealed
         state = db.execute("SELECT * FROM index_state").fetchall()
         if len(state) == 1 and tuple(state[0]) == (INDEX_FORMAT, generation, count, checksum):
             return {"healthy": True, "passages": count, "format": INDEX_FORMAT,

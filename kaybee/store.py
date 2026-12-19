@@ -140,11 +140,11 @@ def prepare(path, origin, key):
     return data
 
 
-def seal(db):
+def seal(db, *, health=None):
     checksum = integrity.inventory(db, full=True)
     token = metadata(db)["snapshot"]
     db.execute("UPDATE kb SET state_digest=?", (integrity.state_digest(token, checksum),))
-    integrity.seal_index(db)
+    integrity.seal_index(db, health=health)
 
 
 def receipt(db, key):
@@ -159,7 +159,7 @@ def receipt(db, key):
 
 
 def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
-            effective_from=None, effective_until=None, derived_from=None):
+            effective_from=None, effective_until=None, derived_from=None, _health=None):
     if isinstance(key, str) and key.startswith(captures.PREFIX):
         raise Invalid("Reserved receipt key")
     if predecessor is not None and captures.read(db, predecessor):
@@ -186,11 +186,11 @@ def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
     if derived_from is not None:
         source(db, derived_from)
     return _append(db, data, origin, key, source_id, predecessor, effective_from,
-                   effective_until, derived_from)
+                   effective_until, derived_from, _health=_health)
 
 
 def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
-            effective_until=None, derived_from=None, *, capture=None, batch_token=None):
+            effective_until=None, derived_from=None, *, capture=None, batch_token=None, _health=None):
     if source_id in actions.withdrawn(db):
         raise Invalid("Cannot extend a withdrawn source")
     revision, token = uuid4().hex, batch_token or uuid4().hex
@@ -210,7 +210,7 @@ def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
     integrity.index_source(db, revision, parts)
     if batch_token is None:
         db.execute("UPDATE kb SET snapshot=?", (token,))
-        seal(db)
+        seal(db, health=_health)
     return dict(receipt(db, key), replayed=False)
 
 

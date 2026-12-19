@@ -133,7 +133,8 @@ def run(args):
         warnings = []
         health = None
         if op == "receive":
-            result = store.receive(db, data, args.origin, args.key, args.base,
+            health = {}  # Only a fresh, verified seal can supply response coverage.
+            result = store.receive(db, data, args.origin, args.key, args.base, _health=health,
                                    source_id=args.source_id, predecessor=args.predecessor,
                                    derived_from=args.derived_from, effective_from=args.effective_from,
                                    effective_until=args.effective_until)
@@ -176,7 +177,7 @@ def run(args):
             result = store.passage(db, args.revision, start, end)
         else:
             result = store.verify(db, answer)
-        if health is None:
+        if not health:
             health = integrity.index_health(db)
         if not health["healthy"]:
             warnings.append(health["warning"])
