@@ -41,7 +41,8 @@ def _standing(event, snap, events):
     source = event.fields["source"]
     rev = event.receipt.revision
     current = _heads(events).get(source) == rev
-    return dict(kb=snap.selected.kb, instance=snap.selected.instance, tip=snap.selected.tip,
+    return dict(kb=snap.selected.kb, instance=snap.selected.issuer(event.receipt.sequence),
+                tip=snap.selected.tip,
                 cutoff=snap.cutoff, revision=rev, sequence=event.receipt.sequence,
                 source=source, origin=event.fields["origin"], scope=event.fields["scope"],
                 eligible=_heads(events[:snap.cutoff]).get(source) == rev,

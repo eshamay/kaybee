@@ -56,14 +56,20 @@ def _read(session, req, trusted):
     view = query._view(selected, req.get("cutoff", len(events)), events)
     if op == "status":
         used = events[-1].receipt.received_bytes if events else 0
+        protection = session.w.get("protection")
+        blocked = protection is not None and protection["dirty"]
+        extra = {}
+        if protection is not None:
+            last = protection["last"]
+            extra.update(backup_pending=blocked, last_verified_cutoff=last["cutoff"] if last else None)
         return dict(kb=selected.kb, instance=selected.instance, purpose=selected.purpose,
                     tip=selected.tip, pin=session.pin, snapshot=view.pin, cutoff=view.cutoff,
-                    ready=not hold, correction_pending=hold, verification="full history",
+                    ready=not (hold or blocked), correction_pending=hold, verification="full history",
                     sources=sorted({e.fields["source"] for e in events}),
                     coverage="supplied text only, unreviewed", events_remaining=100-len(events),
                     bytes_remaining=TOTAL-used, ordinary_bytes=max(0, TOTAL-SOURCE-used),
-                    ordinary_events=max(0, 99-len(events)), warning=hold or len(events) >= 80
-                    or used * 5 >= TOTAL * 4)
+                    ordinary_events=max(0, 99-len(events)), warning=hold or blocked
+                    or len(events) >= 80 or used * 5 >= TOTAL * 4, **extra)
     require(req["pin"] == session.pin)
     if hold:
         require("cutoff" in req and op in ("search", "passage", "check-citations"))

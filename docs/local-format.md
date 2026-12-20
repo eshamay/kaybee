@@ -1,6 +1,6 @@
 # K1 local evidence format
 
-K1 is the storage layer for [the trial plugin](plugin.md). Use disposable, non-sensitive material only. The earlier command line and readers use their own layouts. K1 assumes one cooperative caller, an unsynced physical directory and a separately retained current selection. Keep your originals. Neither the store nor the trial plugin provides backup, recovery, migration, isolation or power-loss assurance.
+K1 is the storage layer for [the trial plugin](plugin.md). Use disposable, non-sensitive material only. The earlier command line and readers use their own layouts. K1 assumes one cooperative caller, an unsynced physical directory and a separately retained current selection. Keep your originals. The store and the trial plugin provide no automatic recovery, migration, isolation or power-loss assurance. The [synthetic recovery exercise](local-recovery.md) uses a separate owner API and plaintext disposable copies. It is outside the trial package.
 
 ## Trial profiles
 
@@ -36,6 +36,14 @@ H(tag, fields...) is lowercase SHA-256 over the tuple (`K1`, tag, fields...). En
 2. The request digest is H("request", fields above). A new revision is H("revision", request digest). Reuse the head on observe.
 3. Receipt ID is H("receipt", sequence starting at 1, key, request digest, revision, UTC observation, integer changed flag).
 4. Projection is H("records", windows, positions, derivations), each a tuple in ordinal order. New revisions store windows (ordinal, start, end, heading, text) and positions (ordinal, term, start, end) starting at zero. Reuse stores empty windows and positions. The tip is H("commit", prior tip, receipt ID, projection). The request binds original bytes and all observation fields. The prior tip binds earlier records.
+
+## Synthetic child selections
+
+A verified restore keeps the same KB, purpose and tip. Only the new copy's collection header gets a fresh instance. The externally witnessed selection also carries an ordered tuple of parent segments. Each gives the issuer, inclusive event cutoff and tip at that cutoff. Cutoffs may coincide when no change occurred between restores. Issuers must be distinct. The first issuer supplies genesis. For each event, replay uses the first issuer whose cutoff covers its sequence, or the current instance for a new event. Verify every segment tip against the replay. An ordinary open without the required prefix fails.
+
+The original request, revision and receipt stay unchanged. Search hits and passages identify the instance that issued the revision. Status and session pins identify the current child. Under the cooperative owner lock, switching selection advances the policy epoch. Recover an old result with its original receipt handle under current access. A parent mutation handle cannot submit a child write. The low-level store assumes a trusted current selection and guard. Never grant direct store access to a caller.
+
+For profiles created with the synthetic snapshot hook, status adds `backup_pending` and `last_verified_cutoff`. A pending backup sets `ready` to false and blocks new writes. A null cutoff means no copy was verified. Compare the last verified cutoff with the current event count and check the owner checkpoint for the current instance. Authorized reads remain available subject to correction holds.
 
 ## Retrieval
 

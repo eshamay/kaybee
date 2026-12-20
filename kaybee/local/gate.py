@@ -11,6 +11,7 @@ from dataclasses import asdict, replace
 import fcntl
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import time
@@ -171,20 +172,32 @@ def _report(events, event):
 class Session:
     """Used only inside locked(). All cooperating policy edits take the same lock."""
 
-    def __init__(self, root, directory, lock, clock, operation):
+    def __init__(self, root, directory, lock, clock, operation, protect, maintenance):
+        self.protect = protect
+        self.maintenance = maintenance
         self.root, self.directory, self.lock = root, directory, lock
         self.clock, self.operation = clock, operation
         self.w, self.tag = _load(root / "witness")
         self.purpose = self.w["policy"]["purpose"]
         self._authorize(operation)
         self.state, _ = _load(root / "registry", self.w["registry"])
+        if maintenance:
+            require(operation == "status" and self.w.get("protection") is not None
+                    and self.w["policy"]["audience"] == "synthetic")
+        if protect is not None:
+            require(callable(protect) and self.w["policy"]["audience"] == "synthetic")
         self._validate()
 
     @property
     def selected(self):
         s = self.state["selection"]
         require(s is not None)
-        return store.Selection(self.root / "collection", **s)
+        if "lineage" not in s:
+            return store.Selection(self.root / "collection", **s)
+        require(self.w.get("protection") is not None and s["lineage"]
+                and re.fullmatch("[0-9a-f]{32}", s["instance"]))
+        folder = self.root.parent / ("recovered-" + s["instance"])
+        return store.Selection(folder, **dict(s, lineage=tuple(map(tuple, s["lineage"]))))
 
     @property
     def pin(self):
@@ -199,6 +212,17 @@ class Session:
                 _private(os.fstat(self.directory), True))
         require(_private((self.root / "lock").lstat()) == w["lock"] ==
                 _private(os.fstat(self.lock)))
+        # Inode continuity alone does not establish that we still hold the lock.
+        probe = os.open("lock", os.O_RDWR | os.O_NOFOLLOW, dir_fd=self.directory)
+        try:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                require(False, "Lost controller lock")
+        finally:
+            os.close(probe)
         require(set(os.listdir(self.directory)) <= {"lock", "registry", "witness", "collection"})
         current, _ = _load(self.root / "witness", self.tag)
         require(current == w)
@@ -213,9 +237,10 @@ class Session:
         require(self.w["policy"]["audience"] == _audience(self.root))
         policy.authorize(self.w["policy"], self.purpose, op, now, self.w["floor"])
 
-    def _files(self):
-        folder = self.root / "collection"
-        require(folder.name in os.listdir(self.directory))
+    def _files(self, folder=None):
+        if folder is None:
+            folder = (self.selected.root if self.state["selection"] else self.root / "collection")
+        _physical(folder)
         return [_private(folder.lstat(), True), _private((folder / store.DATABASE).lstat())]
 
     def _validate(self):
@@ -227,7 +252,8 @@ class Session:
                         and self._files() == self.state["files"])
         else:
             require(self.selected.purpose == self.purpose and self.selected.tip == self.w["tip"])
-            require(self._files() == self.state["files"])
+            if not self.maintenance:
+                require(self._files() == self.state["files"])
 
     def recheck(self, *operations):
         for op in operations or (self.operation,):
@@ -274,6 +300,7 @@ class Session:
             screen(name(source))
         else:
             require(self.w["hold"] is None)
+        self._writable()
         key = secrets.token_hex(16)
         require(key not in self.state["grants"])
         if op == "create":
@@ -295,7 +322,10 @@ class Session:
         require(consent(request) is True)
         self.recheck()
         self.state["grants"][key] = grant
-        self._publish()
+        if op == "create" and self.protect is not None:
+            self._publish(protection=dict(dirty=True, last=None))
+        else:
+            self._publish()
         return key
 
     def _pending(self, intent):
@@ -304,7 +334,7 @@ class Session:
 
     def resolve_unidentified(self, consent):
         """Owner only. Resolve all unidentified notices at the reviewed pin."""
-        require(self.operation == "status" and self.state["pending"] is None
+        require(not self.maintenance and self.operation == "status" and self.state["pending"] is None
                 and "" in (self.w["hold"] or ()))
         pin = self.pin
         require(consent(pin) is True)
@@ -317,18 +347,97 @@ class Session:
         remaining = set(self.w["hold"] or ()) - {source}
         self._advance(hold=sorted(remaining) or None)
 
+    def _writable(self):
+        protection = self.w.get("protection")
+        if self.protect is not None:
+            require(protection is not None or self.operation == "create")
+        if protection is not None:
+            require(self.protect is not None and
+                    (self.operation == "create" or not protection["dirty"]),
+                    "Check the last verified snapshot before writing")
+
+    @staticmethod
+    def _selection(selected):
+        data = asdict(selected)
+        del data["root"]
+        if not data["lineage"]:
+            del data["lineage"]
+        return data
+
+    def _dirty(self):
+        previous = self.w.get("protection")
+        if previous is not None:
+            return dict(protection=dict(previous, dirty=True))
+        return {}
+
+    def begin_backup(self):
+        self.recheck()
+        require(self.state["pending"] is None and "protection" in self.w)
+        if not self.w["protection"]["dirty"]:
+            self._publish(**self._dirty())
+
+    def certify(self, last):
+        self.recheck("status", "receipt", "passage", "search")
+        require(self.state["pending"] is None and self.w["protection"]["dirty"]
+                and last["tip"] == self.selected.tip and last["instance"] == self.selected.instance
+                and last["cutoff"] == len(self.state["receipts"]) - 1
+                and last["encrypted"] is False)
+        self._publish(protection=dict(dirty=False, last=last))
+
+    def _snapshot(self):
+        if self.w.get("protection") and self.protect is not None:
+            try:
+                self.protect(self)
+            except Exception:
+                # The effect is already durable. Its receipt and snapshot status
+                # are separate. A damaged witness must still prevent any reply.
+                self.recheck()
+                require(self.w["protection"]["dirty"])
+
+    def _activate(self, child, consent):
+        """Publish only a freshly verified child of the witnessed selection."""
+        require(self.operation == "status" and self.protect is not None
+                and self.state["pending"] is None)
+        self.recheck("status", "receipt", "search", "passage")
+        parent = self.selected
+        last = self.w["protection"]["last"]
+        require(last and last["instance"] == parent.instance and last["tip"] == parent.tip
+                and last["cutoff"] == len(self.state["receipts"]) - 1)
+        require(re.fullmatch("[0-9a-f]{32}", child.instance))
+        folder = self.root.parent / ("recovered-" + child.instance)
+        lineage = (*parent.lineage, (parent.instance, last["cutoff"], parent.tip))
+        require(child == replace(parent, root=folder, instance=child.instance, lineage=lineage))
+        files = self._files(folder)
+        require(files[0] != self.state["files"][0] and files[1] != self.state["files"][1])
+        approval = hashed("activate", self.pin, last["id"], child.instance, canonical(files))
+        require(consent(approval) is True)
+        events = _checked_events(child)
+        require(len(events) == last["cutoff"])
+        for event in events:
+            key = event.receipt.key
+            require(canonical(_report(events, event)) == canonical(self.state["receipts"][key]))
+        _sync(folder)
+        _sync(folder.parent)
+        self.recheck("status", "receipt", "search", "passage")
+        require(files == self._files(folder))
+        self.state.update(selection=self._selection(child), files=files)
+        acl = self.w["policy"]
+        self._publish(policy=dict(acl, epoch=acl["epoch"] + 1), **self._dirty())
+        self.maintenance = False
+        self._snapshot()
+        self.recheck()
+
     def _finish(self, key, reply, selected, correction=False):
         require(self.state["files"] == self._files())
-        data = asdict(selected)
-        data.pop("root")
-        self.state["selection"] = data
+        self.state["selection"] = self._selection(selected)
         self.state["receipts"][key] = reply
         # Sync the advanced checkpoint with pending still set. If interrupted,
         # only reconcile() can independently validate and finish this prefix.
-        self._publish(tip=selected.tip)
+        self._publish(tip=selected.tip, **self._dirty())
         if correction:
             self._resolve(key)
         self._pending(None)
+        self._snapshot()
 
     def _confirm_search(self, event, events):
         raw = event.fields["raw"]
@@ -345,17 +454,22 @@ class Session:
         reply = self.state["receipts"][key]
         grant = self.state["grants"][key]
         if grant["op"] == "create":
-            require(reply == self._created(self.selected, key, grant))
+            initial = self._bootstrap(grant)
+            require(initial.kb == self.selected.kb and initial.instance == self.selected.issuer(0)
+                    and grant["key"] == key and reply == self._created(self.selected, key, grant))
         else:
             event = next(e for e in events if e.receipt.key == key)
-            require(event.receipt.request == grant["request"] and
+            require(grant["key"] == key and grant["base"] == event.base
+                    and grant["op"] == event.fields["operation"]
+                    and dict(_pairs(grant["fields"])) == event.fields
+                    and event.receipt.request == grant["request"] and
                     canonical(_report(events, event)) == canonical(reply))
         return reply
 
     @staticmethod
     def _created(selected, key, grant):
-        return dict(key=key, request=grant["request"], kb=selected.kb, instance=selected.instance,
-                    initial=hashed("root", *selected.header()))
+        return dict(key=key, request=grant["request"], kb=selected.kb, instance=selected.issuer(0),
+                    initial=selected.genesis())
 
     def _check_grant(self, key, grant):
         self.recheck()
@@ -373,8 +487,12 @@ class Session:
         # Use the K1 schema and verifier with preassigned identities so the
         # pending record also describes a lost first commit unambiguously.
         selected = self._bootstrap(grant)
-        self._pending(dict(key=key, request=grant["request"], base=None,
-                           sequence=0, tip=selected.tip))
+        self.state["pending"] = dict(key=key, request=grant["request"], base=None,
+                                     sequence=0, tip=selected.tip)
+        if self.protect is not None:
+            self._publish(protection=dict(dirty=True, last=None))
+        else:
+            self._publish()
         selected.root.mkdir(mode=0o700)
         _sync(self.root)
         with store._locked(selected.root) as path:
@@ -401,13 +519,23 @@ class Session:
         return reply
 
     def submit(self, key):
+        reply = self._submit(key)
+        # The write and its backup can outlive permission to deliver a receipt.
+        self.recheck(self.operation, "receipt")
+        return reply
+
+    def _submit(self, key):
         require(self.state["pending"] is None)
         op = self.operation
         grant = self.state["grants"][key]
         if op == "receipt" or key in self.state["receipts"]:
             require(op in ("receipt", grant["op"]))
             self.recheck("receipt")
+            if op != "receipt" and self.selected.lineage:
+                sequence = self.state["receipts"][key].get("receipt", {}).get("sequence", 0)
+                require(sequence > self.selected.lineage[-1][1])
             return self._verify_receipt(key)
+        self._writable()
         self._check_grant(key, grant)
         if op == "create":
             require(self.state["selection"] is None)
@@ -444,14 +572,21 @@ class Session:
 
     def reconcile(self):
         """Owner only. Never retry a write here. Preserve every uncertain state."""
+        require(self.operation == "receipt")
+        result = self._reconcile()
+        self.recheck()
+        return result
+
+    def _reconcile(self):
         pending = self.state["pending"]
-        require(pending is not None and self.operation == "receipt")
+        require(pending is not None)
         key = pending["key"]
         if key in self.state["receipts"]:
             self._verify_receipt(key)
             if self.w["hold"] is not None and self.state["grants"][key]["op"] == "correct":
                 self._resolve(key)
             self._pending(None)
+            self._snapshot()
             return "committed"
         if pending["sequence"] == 0:
             if "collection" in os.listdir(self.directory):
@@ -477,7 +612,7 @@ class Session:
 
 
 @contextmanager
-def locked(root, operation, *, clock=time.time_ns):
+def locked(root, operation, *, clock=time.time_ns, protect=None, maintenance=False):
     _physical(root)
     _private(root.lstat(), True)
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -486,7 +621,7 @@ def locked(root, operation, *, clock=time.time_ns):
         try:
             _private(os.fstat(lock))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            yield Session(root, directory, lock, clock, operation)
+            yield Session(root, directory, lock, clock, operation, protect, maintenance)
         finally:
             os.close(lock)
     finally:

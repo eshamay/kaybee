@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import sqlite3
 import stat
@@ -61,6 +62,31 @@ class Selection:
     instance: str
     purpose: str
     tip: str
+    # Supplied only by the external selection. Never infer it from a copy.
+    lineage: tuple[tuple[str, int, str], ...] = ()
+
+    def issuer(self, sequence):
+        for issuer, cutoff, _ in self.lineage:
+            if sequence <= cutoff:
+                return issuer
+        return self.instance
+
+    def genesis(self):
+        return hashed("root", *replace(self, instance=self.issuer(0)).header())
+
+    def check_prefix(self, events):
+        require(type(self.lineage) is tuple)
+        seen = {self.instance}
+        previous = 0
+        for segment in self.lineage:
+            require(type(segment) is tuple and len(segment) == 3)
+            issuer, cutoff, tip = segment
+            require(type(issuer) is str and re.fullmatch("[0-9a-f]{32}", issuer)
+                    and issuer not in seen and type(cutoff) is int
+                    and previous <= cutoff <= len(events))
+            require(tip == (events[cutoff - 1].receipt.tip if cutoff else self.genesis()))
+            previous = cutoff
+            seen.add(issuer)
 
     def header(self):
         return self.kb, self.instance, self.purpose, UNICODE, VERSION
@@ -310,7 +336,7 @@ def _verify(db, selected):
     """Replay from table scans. Check actual keys, projections and reverse seeks too."""
     _check(db)
     require(db.execute("SELECT * FROM collection").fetchall() == [selected.header()])
-    tip = hashed("root", *selected.header())
+    tip = selected.genesis()
     originals = db.execute("SELECT * FROM originals NOT INDEXED ORDER BY rowid").fetchall()
     by_id = {rev: (raw, sha) for rev, raw, sha in originals}
     require(len(by_id) == len(originals) <= 100)
@@ -325,7 +351,8 @@ def _verify(db, selected):
         require(base == tip and key not in keys and rev in by_id)
         keys.add(key)
         raw, sha = by_id[rev]
-        fields, request = admit(selected, tip, key, _unpack(payload, raw))
+        issuer = replace(selected, instance=selected.issuer(seq))
+        fields, request = admit(issuer, tip, key, _unpack(payload, raw))
         event, windows, positions = _successor(events, tip, key, fields, request, observed)
         require(row == event.row() and _lookup(db, key) == [row])
         events.append(event)
@@ -342,6 +369,7 @@ def _verify(db, selected):
                     require(next(scans[table], None) == (rev, *item) == next(indexed, None))
                 require(next(indexed, None) is None)
     require(not any(next(cursor, None) for cursor in scans.values()))
+    selected.check_prefix(events)
     require(expected == originals and tip == selected.tip, "Unexpected selection or tip")
     require(db.execute("SELECT * FROM edges NOT INDEXED ORDER BY rowid").fetchall() == edges)
     for rev in by_id:
