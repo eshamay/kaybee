@@ -89,10 +89,12 @@ def _load(path, expected=None):
 
 
 def _audience(root):
-    return {".kaybee-synthetic": "synthetic", ".kaybee-trial": "trial"}[root.name]
+    return {".kaybee-synthetic": "synthetic", ".kaybee-trial": "trial",
+            ".kaybee-owner": "synthetic"}[root.name]
 
 
-def provision(root, purpose, *, expires, operations, synthetic, clock=time.time_ns):
+def provision(root, purpose, *, expires, operations, synthetic, clock=time.time_ns,
+              witness=None, peer_uid=None):
     """Local bootstrap for a fresh profile. Deadlines are UTC nanoseconds."""
     require(type(synthetic) is bool and root.is_absolute())
     audience = _audience(root)
@@ -101,6 +103,13 @@ def provision(root, purpose, *, expires, operations, synthetic, clock=time.time_
     acl = policy.access(purpose, expires, operations, audience=audience)
     now = clock()
     policy.authorize(acl, purpose, "create", now, now)
+    require((root.name == ".kaybee-owner") == (witness is not None))
+    if witness is not None:
+        peer = os.getuid() if peer_uid is None else peer_uid
+        require(type(peer) is int and peer >= 0 and expires - now <= 86_400_000_000_000)
+        acl["channel_peer"] = peer
+    else:
+        require(peer_uid is None)
     _physical(root.parent)
     root.mkdir(mode=0o700)
     _sync(root.parent)
@@ -113,9 +122,19 @@ def provision(root, purpose, *, expires, operations, synthetic, clock=time.time_
         os.close(fd)
     initial = dict(selection=None, files=None, grants={}, receipts={}, pending=None)
     tag = _save(root, "registry", initial)
-    _save(root, "witness", dict(root=str(root), directory=_private(root.lstat(), True),
-                                lock=stamp, registry=tag, policy=acl, floor=now,
-                                generation=0, tip=None, hold=None))
+    current = dict(root=str(root), directory=_private(root.lstat(), True), lock=stamp,
+                   registry=tag, policy=acl, floor=now, generation=0, tip=None, hold=None)
+    if witness is None:
+        _save(root, "witness", current)
+    else:
+        current["checkpoint"] = _checkpoint(initial)
+        witness.initialize(root, current)
+
+
+def _checkpoint(state):
+    # Detach the external record from prospective registry mutations.
+    return parse(canonical(dict(selection=state["selection"], pending=state["pending"],
+                                receipts=len(state["receipts"]))))
 
 
 def _pairs(fields):
@@ -172,14 +191,19 @@ def _report(events, event):
 class Session:
     """Used only inside locked(). All cooperating policy edits take the same lock."""
 
-    def __init__(self, root, directory, lock, clock, operation, protect, maintenance):
+    def __init__(self, root, directory, lock, clock, operation, protect, maintenance,
+                 witness=None, guard=None, access=None):
+        self.witness = witness
+        self.guard = guard
         self.protect = protect
         self.maintenance = maintenance
         self.root, self.directory, self.lock = root, directory, lock
         self.clock, self.operation = clock, operation
-        self.w, self.tag = _load(root / "witness")
+        self.w, self.tag = self._current()
         self.purpose = self.w["policy"]["purpose"]
         self._authorize(operation)
+        if access is not None:
+            require(access(self) is True)
         self.state, _ = _load(root / "registry", self.w["registry"])
         if maintenance:
             require(operation == "status" and self.w.get("protection") is not None
@@ -187,6 +211,17 @@ class Session:
         if protect is not None:
             require(callable(protect) and self.w["policy"]["audience"] == "synthetic")
         self._validate()
+
+    def _current(self, tag=None):
+        if self.witness is not None:
+            return self.witness.read(self.root, tag)
+        return _load(self.root / "witness", tag)
+
+    def _save_current(self):
+        if self.witness is not None:
+            self.tag = self.witness.advance(self.root, self.tag, self.w)
+        else:
+            self.tag = _save(self.root, "witness", self.w)
 
     @property
     def selected(self):
@@ -205,6 +240,7 @@ class Session:
                       canonical(self.w["policy"]), canonical(self.w["hold"]))
 
     def _bound(self):
+        require(type(self.lock) is int)
         _physical(self.root)
         w = self.w
         require(str(self.root) == w["root"] and
@@ -223,8 +259,11 @@ class Session:
                 require(False, "Lost controller lock")
         finally:
             os.close(probe)
-        require(set(os.listdir(self.directory)) <= {"lock", "registry", "witness", "collection"})
-        current, _ = _load(self.root / "witness", self.tag)
+        names = {"lock", "registry", "collection"}
+        if self.witness is None:
+            names.add("witness")
+        require(set(os.listdir(self.directory)) <= names)
+        current, _ = self._current(self.tag)
         require(current == w)
 
     def _authorize(self, op):
@@ -233,7 +272,7 @@ class Session:
         require(type(now) is int and 0 < self.w["floor"] <= now)
         if now > self.w["floor"]:
             self.w["floor"] = now
-            self.tag = _save(self.root, "witness", self.w)
+            self._save_current()
         require(self.w["policy"]["audience"] == _audience(self.root))
         policy.authorize(self.w["policy"], self.purpose, op, now, self.w["floor"])
 
@@ -244,6 +283,8 @@ class Session:
         return [_private(folder.lstat(), True), _private((folder / store.DATABASE).lstat())]
 
     def _validate(self):
+        if self.witness is not None:
+            require(self.w["checkpoint"] == _checkpoint(self.state))
         if self.state["selection"] is None:
             require(self.w["tip"] is None)
             if "collection" in os.listdir(self.directory):
@@ -266,20 +307,22 @@ class Session:
         self._bound()
         _load(self.root / "registry", self.w["registry"])
         tag = _save(self.root, "registry", self.state)
+        if self.witness is not None:
+            self.w["checkpoint"] = _checkpoint(self.state)
         self.w.update(changes, registry=tag, generation=self.w["generation"] + 1)
-        self.tag = _save(self.root, "witness", self.w)
+        self._save_current()
 
     def _advance(self, **changes):
         self._bound()
         acl = self.w["policy"]
         self.w.update(changes, policy=dict(acl, epoch=acl["epoch"] + 1),
                       generation=self.w["generation"] + 1)
-        self.tag = _save(self.root, "witness", self.w)
+        self._save_current()
 
     def freeze(self):
         self._bound()
         self.w["policy"].update(frozen=True, epoch=self.w["policy"]["epoch"] + 1)
-        self.tag = _save(self.root, "witness", self.w)
+        self._save_current()
 
     def grant(self, source, pairs, consent):
         """Only the local operator calls this. Defer file I/O until after notice."""
@@ -475,6 +518,8 @@ class Session:
         self.recheck()
         require(grant["authority"] == digest(canonical(self.w["policy"]))
                 and key == grant["key"] and grant["op"] == self.operation)
+        if self.guard is not None:
+            require(self.guard(self, key, grant) is True)
 
     def _bootstrap(self, grant):
         fields = grant["fields"]
@@ -519,6 +564,7 @@ class Session:
         return reply
 
     def submit(self, key):
+        require(self.witness is None or self.guard is not None)
         reply = self._submit(key)
         # The write and its backup can outlive permission to deliver a receipt.
         self.recheck(self.operation, "receipt")
@@ -612,7 +658,11 @@ class Session:
 
 
 @contextmanager
-def locked(root, operation, *, clock=time.time_ns, protect=None, maintenance=False):
+def locked(root, operation, *, clock=time.time_ns, protect=None, maintenance=False,
+           witness=None, guard=None, access=None):
+    require((root.name == ".kaybee-owner") == (witness is not None))
+    if witness is not None:
+        require(protect is not None)
     _physical(root)
     _private(root.lstat(), True)
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -621,7 +671,12 @@ def locked(root, operation, *, clock=time.time_ns, protect=None, maintenance=Fal
         try:
             _private(os.fstat(lock))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            yield Session(root, directory, lock, clock, operation, protect, maintenance)
+            session = Session(root, directory, lock, clock, operation, protect, maintenance,
+                              witness, guard, access)
+            try:
+                yield session
+            finally:
+                session.lock = session.directory = None
         finally:
             os.close(lock)
     finally:

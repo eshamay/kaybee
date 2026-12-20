@@ -1,0 +1,45 @@
+# Exercising the local owner gateway
+
+**Synthetic evidence only.** This developer interface exercises an owner process and a local client on the [K1 target](local-format.md). The test client and owner run as the same user. Anyone who can run arbitrary code as that user can bypass the boundary. Keep real data, credentials and personal files out. There is no supported installation or durable-use mode.
+
+Run the following from a disposable source copy with a private temporary directory outside the copy. The tests create short-lived Unix sockets and synthetic files. They need the pinned Mac runtime and permission to bind a local socket.
+
+```sh
+python3 -B -m unittest -v tests.test_local_access tests.test_local_witness tests.test_gateway_integration tests.test_local_viewer tests.test_verify_install
+```
+
+The [integration examples](../tests/test_gateway_integration.py) show the owner setup and a request from a second process. They exercise separate APIs from the [disposable trial](plugin.md). The trial launcher, direct JSON dispatcher and old trial profiles cannot access this profile through the gateway.
+
+## One owner, one request
+
+1. Start the owner code explicitly in the foreground. Use fresh private physical directories. Create a separate `witness.Witness.new` directory, a sibling [synthetic Vault](local-recovery.md) and a fresh `.kaybee-owner` root via `gate.provision` with `synthetic=True`, the witness, the allowed peer UID, exact purpose, allowed operations and a deadline at most 24 hours away. The operator owns the clock, verifier and every callback. Keep one process and one lock for each profile. Do not pass these objects to a host.
+2. Construct `access.Gateway(root, witness, vault, peer_uid, deployment)`. Keep the channel disconnected unless verification succeeds. Use `prepare` for the initial creation and owner-prepared K1 field pairs. Its consent callback reviews the canonical request digest against the exact inputs. For a local file use `select` and inspect the supplied fields, original bytes, instance, pin and request digest in the owner callback. Only literal True approves. Treat the text as inert. Use an absolute, physical UTF-8 text or Markdown file with mode 0600 and one link. Later source edits require a new selection. Approval binds the captured bytes.
+3. Keep the returned receipt key with the owner. Give the caller only the random one-use handle through a trusted adapter. For a read, the owner uses `authorize` with an exact version 1 status, search, passage, check-citations or receipt request. Use the current pin and the same cutoff throughout an answer. Review every request, including further pages. Never infer absence from a miss. Each grant expires independently within the profile deadline.
+4. Pass one accepted local stream to `Gateway.serve`. The client calls `channel.request` on its connected stream with the expected owner UID and handle. Both sides obtain Darwin kernel peer credentials and process IDs. The request consists solely of 64 lowercase hexadecimal ASCII bytes followed by write shutdown. No approval, file pointer, terminal response, operation or destination crosses this interface. The service consumes the ticket before execution. It checks current authority before registry access, at the final write guard and before sending the bounded reply under lock. The client verifies one complete frame, count, length and digest. A digest checks framing. It cannot authenticate the installed program.
+5. Use `cancel` for an unused handle. A false return means the operation might already have started. `disconnect` invalidates the channel and all outstanding tickets. `freeze` disconnects and records persistent withdrawal under the owner lock. On a busy or failed freeze, keep all routes disconnected until the owner verifies persistent withdrawal. Serialize configuration changes with the same owner lock. A completed transmission cannot be recalled. Withhold all copies and backups on withdrawal. There is no erasure guarantee.
+
+An expired, missing or stale grant, uncertain clock, peer mismatch or changed deployment must stop the request. The owner checks again before each nonblocking send. The client discards incomplete frames. A peer could retain a prefix sent before expiry or revocation. Cancellation, expiry and disconnection leave already approved inputs in the owner registry, even if no write occurred.
+
+Do not retry a mutation after an error. Use a separately authorized receipt lookup with the original key. If an intent remains pending, stop ordinary use. Only the owner may reconcile through `gateway.owner("receipt")` or inspect a journal on a verified isolated copy. A committed operation may have no delivered reply. Proven absence requires fresh consent before a new submission.
+
+## Current state and recovery
+
+The separate directory holds an atomic, synchronized current record with the selected issuer chain, policy epoch, clock floor, correction holds, pending intent, committed tip, receipt count, registry identity and digest, and protection status. The owner must retain the latest `Witness.pin` independently for restart. It includes directory identity, serial and digest. Even a read can advance the clock floor. Never reconstruct the pin from the copy being checked. Preserve every mismatch or failed sync and stop. Restoring the pin together with all files can defeat these checks. The tests assume a fresh independent pin in memory. They do not provide an independent device or rollback-resistant storage.
+
+A correction notice advances the epoch and records a hold before opening the replacement. Invalid, interrupted or oversized input leaves the hold. A consistent profile allows explicitly historical inspection with a warning and owner backup. A mismatch blocks access. Only an approved correction resolves a known source. Use owner review for an unidentified notice. Never reset a hold by restoring old files.
+
+Under `gateway.owner("status")` use the [recovery procedures](local-recovery.md) with the same vault. Check the last verified cutoff separately from the receipt. A failed backup blocks writes. Preserve the original store, journals and previous snapshots. Require a fresh verified backup before switching builds. All exercise backups are plaintext. Independent key custody, recovery access, internal rollback interruption, physical sync and acceptable loss remain unverified.
+
+## Temporary writing
+
+Under a single `gateway.owner("check-draft")` lock, construct `viewer.Viewer(session, packet, approve)` using a reviewed [evidence packet and statement map](local-writing.md). The trusted reviewer receives the packet first, then the exact wording, citations, map and qualifications for each copy. Keep approval and the fresh private binary buffer outside the host. Use `deliver` for visitor, tutorial, executive and engineering copies and each corresponding `-edit`. Discard the buffer on any failure. Successful delivery confirms exact bytes read back from that buffer only. A changed terminal rendering, pasted message or chat response has no verified status. Restart review after a change, session loss or correction. No edition is saved.
+
+Two people still need to verify each conclusion, exception and unknown against the cited words, including after shortening. A structural check cannot decide meaning. The [eight synthetic examples](../tests/test_local_viewer.py) use code in place of human decisions.
+
+## Staging and disconnection
+
+`tools.build_gateway.build` writes a separate synthetic catalog, four skills and a thin channel module to an unused path. Its version is independent of the underlying trial core policy. The client needs a trusted connection and handle adapter. No real host adapter, owner process, maintenance code or store is installed by this builder.
+
+`tools.verify_install.Deployment` starts disabled. It expects an external Review with the exact path, version and reviewed package, runtime and policy digests. It compares the whole staged tree, sole selected cache, modes, names, lengths, hashes and identities before enabling and on use. The [fixture](../tests/test_verify_install.py) supplies stand-ins for the interpreter, host and libraries. The same account can change permissions. These checks cannot establish an immutable runtime, trusted review provenance or verification before the first skill load.
+
+Upgrade under the owner lock with a full verified backup, side-by-side target verification, compatibility and smoke checks and explicit approval. Failure leaves the channel disconnected. Fallback requires a new check and decision for the exact prior compatible copy. Start a new gateway after any switch or reconnect. Unregistration invalidates the selection without deleting owner data. These are local state transitions only. Keep installation blocked until an independent disclosure and deployment review, a disabled-first installer, separate host identity, protected runtime and effective denial of direct access have all been established.
