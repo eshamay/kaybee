@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import sqlite3
 
-from . import actions, captures
+from . import actions, captures, evidence as engine
 from .evidence import Invalid, digest, passages
 
 _JSON = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
@@ -44,8 +44,8 @@ def inventory(db, *, full):
     columns = ", ".join(FIELDS) + (", content" if full else "")
     sources = {}
     for row in db.execute(f"SELECT {columns} FROM sources ORDER BY sequence"):
-        if full and (not isinstance(row["content"], bytes) or digest(row["content"]) != row["sha256"]):
-            raise Invalid("Stored source digest mismatch")
+        if full:
+            engine.verify_source(row["content"], row["sha256"])
         parent = row["predecessor"]
         if row["sequence"] != len(sources) + 1 or (
                 parent is not None and sources.get(parent) != row["source_id"]) or (
@@ -76,12 +76,46 @@ def create_index(db):
         db.execute(statement)
 
 
-def index_source(db, revision, parts):
-    for start, end, heading, body in parts:
-        row = db.execute(
-            "INSERT INTO passages(revision,start,end,heading) VALUES (?, ?, ?, ?)",
-            (revision, start, end, heading))
-        db.execute("INSERT INTO search_index(rowid,body) VALUES (?, ?)", (row.lastrowid, body))
+def _index_body(db, revision, ordinal, start, end, heading, body):
+    row = db.execute(
+        "INSERT INTO passages(revision,start,end,heading) VALUES (?, ?, ?, ?)",
+        (revision, start, end, heading))
+    db.execute("INSERT INTO search_index(rowid,body) VALUES (?, ?)", (row.lastrowid, body))
+
+
+def index_source(db, revision, data, parts):
+    engine.index_windows(db, revision, data, parts, _index_body)
+
+
+_POSTINGS = "SELECT term, doc, col, offset FROM temp.tokens ORDER BY term, doc, col, offset"
+
+
+def _posting_digest(db, prefix):
+    """Stream identical compact lines. Never reuse a digest across snapshots."""
+    # SQLite orders the typed columns before encoding. Keep the legacy encoder
+    # for optional JSON support and atypical rows (including invalid BLOBs).
+    result = prefix.copy()
+    try:
+        cursor = db.cursor()
+        cursor.row_factory = None
+        cursor.execute("""
+            SELECT CASE WHEN typeof(term)='text' AND typeof(doc)='integer'
+                             AND col='body' AND typeof(offset)='integer'
+                        THEN json_array(term,doc,col,offset) END
+            FROM (""" + _POSTINGS + ")")
+        while batch := cursor.fetchmany(1024):
+            if any(line is None for line, in batch):
+                break
+            result.update("\n".join(line for line, in batch).encode())
+            result.update(b"\n")
+        else:
+            return result.hexdigest()
+    except sqlite3.OperationalError as exc:
+        if "no such function: json_array" not in str(exc):
+            raise
+    for row in db.execute(_POSTINGS):
+        feed(prefix, row)
+    return prefix.hexdigest()
 
 
 def fingerprint(db):
@@ -100,15 +134,7 @@ def fingerprint(db):
     for table in ("passages", "search_index"):
         if db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != count:
             raise Invalid("Index row count mismatch")
-    for row in db.execute("SELECT term, doc, col, offset FROM temp.tokens ORDER BY term, doc, col, offset"):
-        # Emit the same compact JSON line without building an array encoder
-        # per token. Only the term needs escaping in a normal body posting.
-        term, doc, col, offset = row
-        if type(term) is str and type(doc) is int and col == "body" and type(offset) is int:
-            hasher.update(f'[{_JSON.encode(term)},{doc},"body",{offset}]\n'.encode())
-        else:
-            feed(hasher, row)
-    return count, hasher.hexdigest()
+    return count, _posting_digest(db, hasher)
 
 
 def seal_index(db, *, health=None):
@@ -178,7 +204,7 @@ def rebuild(db, base):
     create_index(db)
     for revision, data in db.execute("SELECT revision, content FROM sources ORDER BY sequence"):
         parts = captures.parts(db, revision, data) if captures.read(db, revision) else passages(data)
-        index_source(db, revision, parts)
+        index_source(db, revision, data, parts)
     seal_index(db)
     result = validate(db)
     if result["inventory"] != before:

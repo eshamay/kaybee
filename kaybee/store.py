@@ -8,7 +8,7 @@ import sqlite3
 import sys
 from uuid import uuid4
 
-from . import actions, captures, history, integrity
+from . import actions, captures, history, integrity, evidence as engine
 from .evidence import Invalid, context, digest, evidence, passages, read_file
 
 DATABASE = "kaybee.sqlite3"
@@ -169,24 +169,30 @@ def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
     history.interval(effective_from, effective_until)
     integrity.check_records(db, full=True)
     old = db.execute("SELECT * FROM sources WHERE receipt_key=?", (key,)).fetchone()
-    if old:
-        if (old["origin"] != origin or old["content"] != data or
-                old["predecessor"] != predecessor or old["derived_from"] != derived_from or
-                old["effective_from"] != effective_from or old["effective_until"] != effective_until or
-                (old["source_id"] if old["predecessor"] else None) != source_id):
-            raise Invalid("Receipt key already used with different input")
-        return dict(receipt(db, key), replayed=True)
+    same = old is not None and (
+        old["origin"] == origin and old["content"] == data and
+        old["predecessor"] == predecessor and old["derived_from"] == derived_from and
+        old["effective_from"] == effective_from and old["effective_until"] == effective_until and
+        (old["source_id"] if old["predecessor"] else None) == source_id)
 
-    check_base(db, base)
-    integrity.require_index(db)
-    if predecessor is None and source_id is None:
-        source_id = uuid4().hex
-    elif not predecessor or not source_id or source(db, predecessor)["source_id"] != source_id:
-        raise Invalid("Supply a predecessor belonging to the selected source ID")
-    if derived_from is not None:
-        source(db, derived_from)
-    return _append(db, data, origin, key, source_id, predecessor, effective_from,
-                   effective_until, derived_from, _health=_health)
+    def append():
+        integrity.require_index(db)
+        if predecessor is None and source_id is None:
+            target = uuid4().hex
+        elif not predecessor or not source_id or source(db, predecessor)["source_id"] != source_id:
+            raise Invalid("Supply a predecessor belonging to the selected source ID")
+        else:
+            target = source_id
+        if derived_from is not None:
+            source(db, derived_from)
+        return _append(db, data, origin, key, target, predecessor, effective_from,
+                       effective_until, derived_from, _health=_health)
+
+    result, replayed = engine.ingest(
+        db, base, metadata(db)["snapshot"], old, same, append,
+        conflict="Receipt key already used with different input",
+        stale="Snapshot changed. Read status and check the evidence again")
+    return dict(receipt(db, key), replayed=True) if replayed else result
 
 
 def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
@@ -207,7 +213,7 @@ def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
         parts = captures.parts(db, revision, data)
     else:
         parts = passages(data)
-    integrity.index_source(db, revision, parts)
+    integrity.index_source(db, revision, data, parts)
     if batch_token is None:
         db.execute("UPDATE kb SET snapshot=?", (token,))
         seal(db, health=_health)
@@ -246,17 +252,17 @@ def passage(db, revision, start, end):
 def search(db, query, limit, offset, **filters):
     if not 1 <= limit <= 12 or not 0 <= offset < 2**63 - 1:
         raise Invalid("Limit must be 1 to 12 and offset must be nonnegative")
-    terms = list(dict.fromkeys(re.findall(r"[^\W_]+", label(query, "Query"))))
-    if not terms or len(terms) > 48:
-        raise Invalid("Use 1 to 48 distinct search words")
-    # Only literal tokens reach FTS. Let a passage match a subset of the question.
-    expression = " OR ".join(f'"{term}"' for term in terms)
+    terms = engine.literal_terms(re.findall(r"[^\W_]+", label(query, "Query")),
+                                 "Use 1 to 48 distinct search words")
     integrity.check_records(db, full=True)
     selected = history.select(db, **filters)
     if not filters.get("history"):
         actions.exclude_withdrawn(db, selected, filters.get("through"), filters.get("as_of"))
     db.create_function("selected", 1, lambda rev: rev in selected)
-    rows = db.execute("""
+
+    def ranked(words, skip, take):
+        expression = " OR ".join(f'"{term}"' for term in words)
+        return db.execute("""
         SELECT p.*, f.body, s.origin, s.received, s.sha256, s.source_id, s.sequence,
                s.predecessor, s.derived_from, s.effective_from, s.effective_until,
                substr(s.content, p.start+1, p.end-p.start) AS original
@@ -264,22 +270,22 @@ def search(db, query, limit, offset, **filters):
         JOIN sources s ON s.revision=p.revision
         WHERE search_index MATCH ? AND selected(p.revision)
         ORDER BY bm25(search_index), p.id LIMIT ? OFFSET ?
-    """, (expression, limit + 1, offset)).fetchall()
-    hits = []
-    for row in rows[:limit]:
-        if row["body"].encode() != row["original"]:
-            raise Invalid("Indexed passage differs from the source")
+        """, (expression, take, skip)).fetchall()
+
+    def reopen(row):
         info = {k: row[k] for k in ("source_id", "sequence", "predecessor", "derived_from",
                                     "effective_from", "effective_until")}
-        hits.append({**info, "effective_uncertain": selected[row["revision"]],
+        return row["original"], row["body"], {**info, "effective_uncertain": selected[row["revision"]],
                      "origin": row["origin"], "received": row["received"],
                      "heading": row["heading"], "citation": captures.annotate(db, {
                          "revision": row["revision"], "start": row["start"], "end": row["end"],
                          "source_sha256": row["sha256"], "sha256": digest(row["original"]),
-                         "text": row["body"]})})
+                         "text": row["body"]})}
+
+    hits, following = engine.search(terms, offset, limit, ranked, reopen)
     return {"eligible_revisions": len(selected), "uncertain_revisions": sum(selected.values()),
-            "match": "any literal term, ranked by BM25", "terms": terms, "hits": hits,
-            "offset": offset, "next_offset": offset + limit if len(rows) > limit else None}
+            "match": "any literal term, ranked by BM25", "terms": list(terms), "hits": hits,
+            "offset": offset, "next_offset": following}
 
 
 def verify(db, answer):

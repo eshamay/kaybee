@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from collections import Counter
 
+from .. import evidence as engine
 from ..evidence import context
 from ..validation import digest, evidence
 from .format import display, fingerprint, hashed, project, require, tokens
@@ -57,11 +58,11 @@ def _window(db, rev, ordinal):
                       "WHERE revision=? AND ordinal=?", (rev, ordinal)).fetchall()
 
 
-def _direct(events, terms):
+def _direct(events, terms, projections):
     """Count each token once, even when adjacent windows overlap."""
     results = []
     for event in events:
-        windows, positions = project(event.fields["raw"])
+        windows, positions = projections[event.receipt.revision]
         groups = {}
         ordinal = 0
         for _, word, start, end in positions:
@@ -78,7 +79,7 @@ def _direct(events, terms):
     return sorted(results, key=lambda r: (-r[0], -r[1], r[2]))
 
 
-def _page(db, revisions, terms, offset):
+def _page(db, revisions, terms, offset, take):
     """Run the actual indexed ranking and pagination independently of the scan."""
     if not revisions:
         return []
@@ -96,13 +97,12 @@ def _page(db, revisions, terms, offset):
         FROM matches m JOIN windows w ON m.revision=w.revision AND m.anchor=w.ordinal
         GROUP BY m.sequence, w.ordinal, w.start
         ORDER BY score DESC, m.sequence DESC, w.start ASC LIMIT ? OFFSET ?
-    """, (*revisions, *terms, PAGE + 1, offset)).fetchall()
+    """, (*revisions, *terms, take, offset)).fetchall()
 
 
 def search(view, words, cursor=None):
     require(type(words) is str, "Expected literal query")
-    terms = tuple(dict.fromkeys(t[0] for t in tokens(words)))
-    require(1 <= len(terms) <= 48, "Expected 1 to 48 distinct words")
+    terms = engine.literal_terms((t[0] for t in tokens(words)), "Expected 1 to 48 distinct words")
     offset = 0
     if cursor is not None:
         require(type(cursor) is tuple and len(cursor) == 2 and type(cursor[0]) is int)
@@ -113,27 +113,32 @@ def search(view, words, cursor=None):
         require(view == _view(view.selected, view.cutoff, events))
         heads = set(_heads(events[:view.cutoff]).values())
         active = [e for e in events if e.receipt.changed and e.receipt.revision in heads]
+        projections = {}
         for event in active:
-            direct = [(i, *row) for i, row in enumerate(tokens(event.fields["raw"].decode()))
-                      if row[0] in terms]
-            require(store._seek(db, event.receipt.revision, terms) == direct)
-        expected = _direct(active, terms)
+            rev = event.receipt.revision
+            projections[rev] = project(event.fields["raw"])
+            direct = [p for p in projections[rev][1] if p[1] in terms]
+            require(store._seek(db, rev, terms) == direct)
+        expected = _direct(active, terms, projections)
         require(not offset or offset < len(expected), "Invalid page")
-        rows = _page(db, sorted(heads), terms, offset)
-        require(rows == expected[offset:offset + PAGE + 1])
-        hits = []
-        for score, seq, start, ordinal, last in rows[:PAGE]:
+
+        def ranked(terms, skip, take):
+            return _page(db, sorted(heads), terms, skip, take)
+
+        def reopen(row):
+            score, seq, start, ordinal, last = row
             event = events[seq - 1]
             rev = event.receipt.revision
-            windows, _ = project(event.fields["raw"])
-            window = windows[ordinal]
+            window = projections[rev][0][ordinal]
             require(_window(db, rev, ordinal) == [window])
             _, _, end, heading, text = window
-            hits.append(dict(_standing(event, view, events), start=start, end=end,
-                             score=score, heading=heading, text=text, display=display(text),
-                             incomplete=last > end, match_end=last))
-        following = offset + PAGE
-        more = (following, hashed("page", view.pin, words, ORDER, following)) if len(rows) > PAGE else None
+            hit = dict(_standing(event, view, events), start=start, end=end,
+                       score=score, heading=heading, text=text, display=display(text),
+                       incomplete=last > end, match_end=last)
+            return event.fields["raw"][start:end], text, hit
+
+        hits, following = engine.search(terms, offset, PAGE, ranked, reopen, expected=expected)
+        more = (following, hashed("page", view.pin, words, ORDER, following)) if following else None
         return dict(hits=hits, cursor=more, total=len(expected), truncated=more is not None)
 
 

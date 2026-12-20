@@ -15,6 +15,7 @@ import stat
 import sys
 import unicodedata
 
+from .. import evidence as engine
 from ..evidence import physical, private_file
 from ..validation import Invalid, digest
 from .format import (FIELDS, SOURCE, TOTAL, UNICODE, VERSION, admit, hashed,
@@ -240,13 +241,17 @@ def _successor(events, base, key, fields, request, observed):
     return Event(base, fields, receipt), windows, positions
 
 
+def _index_body(db, revision, ordinal, start, end, heading, body):
+    db.execute("INSERT INTO windows VALUES(?,?,?,?,?,?)",
+               (revision, ordinal, start, end, heading, body))
+
+
 def _insert(db, event, windows, positions):
     r = event.receipt
     if r.changed:
         raw = event.fields["raw"]
         db.execute("INSERT INTO originals VALUES(?,?,?)", (r.revision, raw, digest(raw)))
-        db.executemany("INSERT INTO windows VALUES(?,?,?,?,?,?)",
-                       ((r.revision, *w) for w in windows))
+        engine.index_windows(db, r.revision, raw, (w[1:] for w in windows), _index_body)
         db.executemany("INSERT INTO positions VALUES(?,?,?,?,?)",
                        ((r.revision, *p) for p in positions))
     db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?)", event.row())
@@ -307,7 +312,7 @@ def _verify(db, selected):
     require(db.execute("SELECT * FROM collection").fetchall() == [selected.header()])
     tip = hashed("root", *selected.header())
     originals = db.execute("SELECT * FROM originals NOT INDEXED ORDER BY rowid").fetchall()
-    by_id = {rev: raw for rev, raw, sha in originals}
+    by_id = {rev: (raw, sha) for rev, raw, sha in originals}
     require(len(by_id) == len(originals) <= 100)
     rows = db.execute("SELECT * FROM events NOT INDEXED ORDER BY sequence").fetchall()
     require(len(rows) <= 100)
@@ -319,7 +324,7 @@ def _verify(db, selected):
         seq, key, base, payload, _, rev, _, observed, *_ = row
         require(base == tip and key not in keys and rev in by_id)
         keys.add(key)
-        raw = by_id[rev]
+        raw, sha = by_id[rev]
         fields, request = admit(selected, tip, key, _unpack(payload, raw))
         event, windows, positions = _successor(events, tip, key, fields, request, observed)
         require(row == event.row() and _lookup(db, key) == [row])
@@ -327,7 +332,8 @@ def _verify(db, selected):
         tip = event.receipt.tip
         edges.extend((seq, i, *edge) for i, edge in enumerate(fields["derivations"]))
         if event.receipt.changed:
-            expected.append((rev, raw, digest(raw)))
+            engine.verify_source(raw, sha)
+            expected.append((rev, raw, sha))
             require(_original(db, rev) == [expected[-1]])
             _check_terms(db, rev, positions)
             for table, projection in (("windows", windows), ("positions", positions)):
@@ -375,18 +381,23 @@ def apply(selected, base, key, request, *, guard=None):
             with _writer(path) as db:
                 db.execute("BEGIN IMMEDIATE")
                 require(_verify(db, selected) == old)
-                db.execute("SAVEPOINT intake")
                 previous = [e for e in old if e.receipt.key == key]
                 require(_lookup(db, key) == [e.row() for e in previous])
-                if previous:
-                    r = previous[0].receipt
-                    require(r.request == request_hash and previous[0].fields == fields
-                            and previous[0].base == base, "Conflicting replay")
+                prior = previous[0] if previous else None
+                same = prior is not None and (prior.receipt.request == request_hash
+                                              and prior.fields == fields and prior.base == base)
+
+                def append():
+                    event, windows, positions = _successor(old, base, key, fields, request_hash, utc())
+                    _insert(db, event, windows, positions)
+                    return event
+
+                event, replayed = engine.ingest(
+                    db, base, selected.tip, prior, same, append,
+                    conflict="Conflicting replay", stale="Stale base")
+                if replayed:
                     db.rollback()
-                    return r
-                require(base == selected.tip, "Stale base")
-                event, windows, positions = _successor(old, base, key, fields, request_hash, utc())
-                _insert(db, event, windows, positions)
+                    return event.receipt
                 db.execute("PRAGMA query_only=ON")
                 require(db.execute("PRAGMA query_only").fetchone() == (1,))
                 successor = replace(selected, tip=event.receipt.tip)

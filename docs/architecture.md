@@ -87,3 +87,24 @@ The verifier reads the revision again and reconstructs the expected citation fro
 | [Recovery tests](../tests/test_recovery.py) | Observe failed writes, corruption and restored copies. |
 | [Museum example](../tests/museum.py) | Reopen evidence in fresh processes and check original bytes. |
 | [Regression suite](../tests/test_milestone1.py) | Exercise invalid input, retries, transaction rollback and citation failures. |
+
+## Local execution policies
+
+The [machine CLI](cli-contract.md) and [plugin](plugin.md) share the shipped
+[evidence engine](../kaybee/evidence.py). Inside each writer transaction,
+ingest resolves replay before freshness and protects a fresh append with a
+savepoint. Both writers index ordered byte windows and verify the body against
+the original. Both readers rehash originals, deduplicate literal terms, fetch
+one extra ranked match, reopen returned spans and check exact bytes.
+
+Each store supplies its own identity, authority, storage and ranking policy.
+The general reader keeps FTS5 BM25 and its ordered logical posting digest.
+It encodes normal postings with SQLite JSON in batches of 1,024 and retains
+the original encoder as a fallback. Every check still reads all postings.
+This trades a bounded batch buffer for fewer Python objects and hash calls.
+
+K1 retains its [commit chain and cursor rules](local-format.md). It builds a
+view from the history already screened for the request. Search independently
+verifies the current selection again and projects each active original once
+for direct matching, rank comparison and reopening. No such results survive
+the request. K1 still requires the prepared handle and final authorization.

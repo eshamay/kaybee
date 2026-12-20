@@ -53,7 +53,7 @@ def _read(session, req, trusted):
     events = gate._checked_events(selected)
     hold = session.w["hold"] is not None
     op = req["op"]
-    view = query.view(selected, req.get("cutoff"))
+    view = query._view(selected, req.get("cutoff", len(events)), events)
     if op == "status":
         used = events[-1].receipt.received_bytes if events else 0
         return dict(kb=selected.kb, instance=selected.instance, purpose=selected.purpose,

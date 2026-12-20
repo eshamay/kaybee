@@ -330,15 +330,15 @@ class Session:
             self._resolve(key)
         self._pending(None)
 
-    def _confirm_search(self, event):
+    def _confirm_search(self, event, events):
         raw = event.fields["raw"]
         _, start, end = next(tokens(raw.decode()))
         word = raw[start:end].decode()
-        page = query.search(query.view(self.selected, event.receipt.sequence), word)
+        view = query._view(self.selected, event.receipt.sequence, events)
+        page = query.search(view, word)
         while not any(h["revision"] == event.receipt.revision for h in page["hits"]):
             require(page["cursor"] is not None)
-            page = query.search(query.view(self.selected, event.receipt.sequence), word,
-                                page["cursor"])
+            page = query.search(view, word, page["cursor"])
 
     def _verify_receipt(self, key):
         events = _checked_events(self.selected)
@@ -438,7 +438,7 @@ class Session:
         require(_successor(events[:-1], event.base, receipt.key, event.fields,
                            receipt.request) == intent)
         self.state["selection"]["tip"] = receipt.tip
-        self._confirm_search(event)
+        self._confirm_search(event, events)
         self._finish(receipt.key, _report(events, event), selected,
                      event.fields["operation"] == "correct")
 

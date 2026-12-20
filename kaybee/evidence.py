@@ -91,3 +91,68 @@ def context(data, start, end):
     right = boundary(data, min(len(data), end + CONTEXT), -1)
     return {"before": data[left:start].decode(), "after": data[end:right].decode(),
             "omitted_before_bytes": left, "omitted_after_bytes": len(data) - right}
+
+
+def verify_source(raw, expected):
+    if type(raw) is not bytes or digest(raw) != expected:
+        raise Invalid("Stored source digest mismatch")
+
+
+def verify_window(original, body):
+    if type(body) is not str or body.encode() != original:
+        raise Invalid("Indexed passage differs from the source")
+
+
+def ingest(db, base, current, existing, identical, append, *, conflict, stale):
+    """Resolve replay first, then append atomically inside the writer transaction."""
+    if existing is not None:
+        if not identical:
+            raise Invalid(conflict)
+        return existing, True
+    if base != current:
+        raise Invalid(stale)
+    if not db.in_transaction:
+        raise Invalid("Expected writer transaction")
+    db.execute("SAVEPOINT intake")
+    try:
+        result = append()
+        db.execute("RELEASE intake")
+    except BaseException:
+        if db.in_transaction:
+            try:
+                db.execute("ROLLBACK TO intake")
+                db.execute("RELEASE intake")
+            except Exception:
+                db.rollback()
+                raise
+        raise
+    return result, False
+
+
+def index_windows(db, revision, raw, parts, insert):
+    """Bind each ordered projection to the original before writing its postings."""
+    for ordinal, (start, end, heading, body) in enumerate(parts):
+        if not 0 <= start < end <= len(raw):
+            raise Invalid("Invalid window bounds")
+        verify_window(raw[start:end], body)
+        insert(db, revision, ordinal, start, end, heading, body)
+
+
+def literal_terms(words, message):
+    terms = tuple(dict.fromkeys(words))
+    if not 1 <= len(terms) <= 48:
+        raise Invalid(message)
+    return terms
+
+
+def search(terms, offset, limit, ranked, reopen, *, expected=None):
+    """Fetch one lookahead, check rank when available, verify every emitted span."""
+    rows = ranked(terms, offset, limit + 1)
+    if len(rows) > limit + 1 or (expected is not None and rows != expected[offset:offset + limit + 1]):
+        raise Invalid("Inconsistent indexed page")
+    hits = []
+    for row in rows[:limit]:
+        original, body, hit = reopen(row)
+        verify_window(original, body)
+        hits.append(hit)
+    return hits, offset + limit if len(rows) > limit else None
