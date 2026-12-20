@@ -9,6 +9,8 @@ Kaybee is a local command-line tool for answering a practical question about a c
 
 Suppose a museum bulletin says the hall opens Friday and the display case stays covered. A search for the hall can surface both sentences. A writer can then cite the exception alongside the opening time. Kaybee checks that the cited bytes match. The writer decides what the evidence establishes.
 
+See the [versioned CLI](docs/cli-contract.md) for automated local intake and search.
+
 ## Try the Codex plugin
 
 The [0.2.0 trial](docs/release.md) brings four skills to Codex CLI on a specific Apple silicon Mac toolchain. Use the [quickstart](docs/trial/QUICKSTART.md) from the extracted trial ZIP. Try the museum example, then ask a question across your own disposable text and Markdown. Keep originals elsewhere. Trial collections use K1 and have no supported backup, restore or migration path.

@@ -13,7 +13,7 @@ VERSION = 1
 
 
 def parser():
-    cli = argparse.ArgumentParser(prog="kaybee")
+    cli = argparse.ArgumentParser(prog="kaybee", epilog="For automation use --protocol 1 capabilities")
     commands = cli.add_subparsers(dest="operation", required=True)
 
     def command(name, help_text, require_base=False):
@@ -127,7 +127,8 @@ def run(args):
     if op == "init":
         store.initialize(args.kb, args.purpose)
     elif op == "receive":
-        data = store.prepare(args.input, args.origin, args.key)
+        data = store.prepare(args.input, args.origin, args.key,
+                             limit=getattr(args, "input_limit", None))
     elif op == "verify-citations":
         answer = json.loads(read_file(args.input).decode())
     elif op in {"propose", "apply", "owner"}:
@@ -179,6 +180,9 @@ def run(args):
         elif op in {"backup", "restore"}:
             result = recovery.copy(db, args.kb, args.destination,
                                    restore_digest=getattr(args, "digest", None))
+        elif op == "catalog":
+            from .protocol import catalog
+            result, health = catalog(db, args)
         elif op == "receipt":
             result = store.receipt(db, args.key)
         elif op in {"init", "status"}:
@@ -215,6 +219,9 @@ def run(args):
 
 
 def main():
+    if sys.argv[1:2] == ["--protocol"]:
+        from . import protocol
+        return protocol.main(sys.argv[2:], run)
     args = parser().parse_args()
     try:
         response = run(args)

@@ -129,12 +129,12 @@ def check_base(db, base):
         raise Invalid("Snapshot changed. Read status and check the evidence again")
 
 
-def prepare(path, origin, key):
+def prepare(path, origin, key, *, limit=None):
     label(origin, "Origin")
     label(key, "Receipt key")
     if path.suffix.lower() not in {".txt", ".md", ".markdown"}:
         raise Invalid("Expected a UTF-8 .txt, .md or .markdown file")
-    data = read_file(path)
+    data = read_file(path, limit=limit)
     if b"\x00" in data or not data.decode("utf-8-sig").strip():
         raise Invalid("Expected nonempty text without NUL bytes")
     return data
