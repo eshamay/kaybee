@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +10,7 @@ from kaybee.connectors import Failure, collect
 from kaybee.drive import DOC, FILES, SHEET, Drive
 from kaybee.google import Docs, Sheets
 from kaybee.ingest import ingest
+from tests.museum import workspace
 from tests.test_connectors import exercise
 
 
@@ -47,13 +47,43 @@ class Routing(unittest.TestCase):
         item = collect(new, None, {"D"})[0][0]
         self.assertIn("Archive file D version 4 name Hours", item.origin)
 
+    def test_nested_historical_text_only_replays(self):
+        value = "\u200b"
+
+        def get(url, params):
+            return json.dumps({"files": [entry()]}).encode() if url == FILES else document(value)
+
+        with workspace() as tmp:
+            root = Path(tmp).resolve() / "kb"
+            store.initialize(root, "Older text")
+            with store.connection(root) as db:
+                meta = store.metadata(db)
+
+            def submit(key, base):
+                return ingest(root, folder(get), None, allowed={"D"}, key=key, base=base, kb_id=meta["id"])
+
+            with patch("kaybee.connectors.has_text", return_value=True), \
+                    patch("kaybee.candidates.has_text", return_value=True):
+                old = submit("first", meta["snapshot"])
+            self.assertEqual(len(old["receipts"]), 1)
+            before = store.location(root).read_bytes()
+            with self.assertRaises(Failure):
+                collect(folder(get), None, {"D"})
+            retry = submit("first", meta["snapshot"])
+            self.assertEqual(retry["effect"], "replay")
+            self.assertEqual(retry["receipts"], [dict(old["receipts"][0], replayed=True)])
+            self.assertEqual(submit("next", old["snapshot"])["code"], "no_searchable_text")
+            value = "Replacement"
+            self.assertEqual(submit("first", old["snapshot"])["status"], "conflict")
+            self.assertEqual(store.location(root).read_bytes(), before)
+
     def test_direct_and_discovered(self):
         def get(url, params):
             if url == FILES:
                 return json.dumps({"files": [entry()]}).encode()
             return document("North Hall")
 
-        with TemporaryDirectory() as tmp:
+        with workspace() as tmp:
             root = Path(tmp).resolve() / "kb"
             store.initialize(root, "Routing")
             with store.connection(root) as db:

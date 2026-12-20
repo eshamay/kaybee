@@ -5,20 +5,31 @@ import re
 from typing import Protocol
 from urllib.parse import unquote_to_bytes
 
+from .candidates import has_text
+
 API = 1
 MAX_BYTES = 32 * 1024 * 1024
 MAX_REFS = 4096
 MAX_PAGES = 100
 MAX_SEGMENTS = 100_000
+MAX_CURSOR = 8192
 _CODES = frozenset(("denied", "expired", "rate_limited", "invalid_cursor",
                     "unsupported", "incomplete", "invalid", "retry", "conflict"))
+_DETAILS = {"retry": ("provider",),
+            "invalid": ("credential_blocked", "no_searchable_text", "capture_bytes"),
+            "invalid_cursor": ("cursor_capacity",),
+            "incomplete": ("extractor_diagnostic", "selection_bytes", "capture_bytes",
+                           "no_searchable_text")}
 
 
 class Failure(Exception):
     """Expose only a fixed outcome and optional backoff in seconds."""
 
-    def __init__(self, code, retry_after=None):
+    def __init__(self, code, retry_after=None, *, detail=None):
         self.code = code if type(code) is str and code in _CODES else "invalid"
+        self.detail = detail if type(detail) is str and detail in _DETAILS.get(self.code, ()) else None
+        self.limit = {"cursor_capacity": MAX_CURSOR, "capture_bytes": MAX_BYTES,
+                      "selection_bytes": MAX_BYTES}.get(self.detail)
         self.retry_after = (retry_after if type(retry_after) is int
                             and 0 <= retry_after < 2**31 else None)
         super().__init__(self.code)
@@ -81,18 +92,26 @@ def check_safe(value: str | bytes) -> None:
     if type(value) not in (str, bytes) or len(value) > MAX_BYTES:
         raise Failure("invalid")
     data = _bytes(value)
-    if len(data) > MAX_BYTES or _CREDENTIAL.search(data):
+    if len(data) > MAX_BYTES:
         raise Failure("invalid")
+    if _CREDENTIAL.search(data):
+        raise Failure("invalid", detail="credential_blocked")
     # Check encoded parameters in references without URL-decoding large binaries.
     if len(data) <= 65536 and b"%" in data and _CREDENTIAL.search(unquote_to_bytes(data)):
-        raise Failure("invalid")
+        raise Failure("invalid", detail="credential_blocked")
 
 
 def _field(value, limit=4096, *, multiline=False):
-    if type(value) is not str or len(value) > limit or not value.strip():
+    if type(value) is not str:
         raise Failure("invalid")
+    if len(value) > limit:
+        raise Failure("invalid", detail="capture_bytes" if multiline else None)
+    if not value.strip():
+        raise Failure("invalid", detail="no_searchable_text" if multiline else None)
     data = _bytes(value)
-    if len(data) > limit or (not multiline and not value.isprintable()):
+    if len(data) > limit:
+        raise Failure("invalid", detail="capture_bytes" if multiline else None)
+    if not multiline and not value.isprintable():
         raise Failure("invalid")
     check_safe(data)
     return len(data)
@@ -110,8 +129,11 @@ def _omissions(values):
 
 
 def capture_size(item):
+    """Check fields, credentials and byte limits even for a historical replay."""
     if type(item) is not Capture or type(item.raw) is not bytes or not item.raw:
         raise Failure("invalid")
+    if len(item.raw) > MAX_BYTES:
+        raise Failure("invalid", detail="capture_bytes")
     check_safe(item.raw)
     size = len(item.raw) + _field(item.origin, 512) + _omissions(item.omissions)
     for value in (item.ref, item.identity, item.media, item.extractor):
@@ -120,25 +142,33 @@ def capture_size(item):
         size += _field(item.version)
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*:\S.*", item.identity):
         raise Failure("invalid")
-    if type(item.segments) is not tuple or not 1 <= len(item.segments) <= MAX_SEGMENTS:
+    if type(item.segments) is tuple and not item.segments:
+        raise Failure("invalid", detail="no_searchable_text")
+    if type(item.segments) is not tuple or len(item.segments) > MAX_SEGMENTS:
         raise Failure("invalid")
     for segment in item.segments:
         if type(segment) is not tuple or len(segment) != 2:
             raise Failure("invalid")
         size += _field(segment[0]) + _field(segment[1], MAX_BYTES, multiline=True)
         if size > MAX_BYTES:
-            raise Failure("invalid")
+            raise Failure("invalid", detail="capture_bytes")
     return size
 
 
 def validate(capture: Capture) -> None:
     """Check types, UTF-8, size and recognizable credentials without modifying the capture."""
     capture_size(capture)
+    _require_text(capture)
 
 
-def collect(provider: Provider, ref: str | None, allowed, *, max_pages=MAX_PAGES
+def _require_text(capture):
+    if not any(has_text(text) for _, text in capture.segments):
+        raise Failure("invalid", detail="no_searchable_text")
+
+
+def collect(provider: Provider, ref: str | None, allowed, *, max_pages=MAX_PAGES, allow_legacy_text=False
             ) -> tuple[tuple[Capture, ...], tuple[str, ...]]:
-    """Return captures and coverage gaps. On failure retry the entire selection."""
+    """Return captures and coverage gaps. A retry must repeat the entire selection."""
     if (type(max_pages) is not int or not 1 <= max_pages <= MAX_PAGES
             or type(allowed) not in (set, frozenset, list, tuple) or len(allowed) > MAX_REFS):
         raise Failure("invalid")
@@ -168,19 +198,25 @@ def collect(provider: Provider, ref: str | None, allowed, *, max_pages=MAX_PAGES
         try:
             page = provider.read(ref, cursor, allowed)
         except Failure as error:
-            raise Failure(error.code, error.retry_after) from None
-        except Exception:
+            raise Failure(error.code, error.retry_after, detail=error.detail) from None
+        except TimeoutError:
             raise Failure("retry") from None
+        except Exception:
+            raise Failure("retry", detail="provider") from None
         if type(page) is not Page or type(page.items) is not tuple or len(page.items) > MAX_REFS:
             raise Failure("invalid")
         total += _omissions(page.omissions)
         if total > MAX_BYTES:
-            raise Failure("incomplete")
+            raise Failure("incomplete", detail="selection_bytes")
         omissions.update(page.omissions)
         for item in page.items:
             total += capture_size(item)
+            if not allow_legacy_text:
+                _require_text(item)
             segments += len(item.segments)
-            if total > MAX_BYTES or segments > MAX_SEGMENTS:
+            if total > MAX_BYTES:
+                raise Failure("incomplete", detail="selection_bytes")
+            if segments > MAX_SEGMENTS:
                 raise Failure("incomplete")
             if item.ref not in expected:
                 raise Failure("denied")
@@ -197,7 +233,9 @@ def collect(provider: Provider, ref: str | None, allowed, *, max_pages=MAX_PAGES
         if cursor is None:
             omissions.update("missing:" + name for name in expected - captures.keys())
             return tuple(captures[k] for k in sorted(captures)), tuple(sorted(omissions))
-        if type(cursor) is not str or not 0 < len(cursor) <= 8192 or cursor in seen:
+        if type(cursor) is str and len(cursor) > MAX_CURSOR:
+            raise Failure("invalid_cursor", detail="cursor_capacity")
+        if type(cursor) is not str or not cursor or cursor in seen:
             raise Failure("invalid_cursor")
         seen.add(cursor)
     raise Failure("incomplete")

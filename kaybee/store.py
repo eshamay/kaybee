@@ -2,17 +2,25 @@
 
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 import re
 import sqlite3
-import sys
+from time import monotonic
+import unicodedata
 from uuid import uuid4
 
-from . import actions, captures, history, integrity, evidence as engine
-from .evidence import Invalid, context, digest, evidence, passages, read_file
+from . import actions, candidates, captures, history, integrity, evidence as engine
+from .connectors import MAX_BYTES
+from .integrity import check_base, check_runtime, metadata, probe, seal, source
+from .validation import label
+from .evidence import Invalid, context, digest, evidence, passages, physical, private_file, read_file
 
+WRITER_WAIT_MS = 6500
 DATABASE = "kaybee.sqlite3"
 SCHEMA = 4
+READER_VERSION = "4.1"
+EARLIER_READERS = {1: "7b2ff25", 2: "b0a2562", 3: "84590a2"}
 DDL = """
 BEGIN;
 CREATE TABLE kb (
@@ -45,35 +53,20 @@ PRAGMA user_version = 4;
 """
 
 
-def probe():
-    if sys.version_info < (3, 11):
-        raise Invalid("Kaybee requires Python 3.11 or newer")
-    with closing(sqlite3.connect(":memory:")) as db:
-        try:
-            db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
-        except sqlite3.Error as exc:
-            raise Invalid("SQLite FTS5 is required. Use a Python build with FTS5") from exc
-        db.execute("BEGIN")
-        value = b"\x00\xc3\xa9\r\n"
-        db.execute("INSERT INTO probe VALUES (?)", (value,))
-        if db.execute("SELECT body FROM probe").fetchone()[0] != value:
-            raise Invalid("SQLite did not preserve the probe bytes")
-        db.rollback()
-        if db.execute("SELECT count(*) FROM probe").fetchone()[0]:
-            raise Invalid("SQLite rollback failed")
-
-
-def label(value, name):
-    if not isinstance(value, str) or not value.strip() or len(value.encode()) > 512:
-        raise Invalid(f"{name} must contain text and fit within 512 UTF-8 bytes")
-    return value
-
-
 def location(root):
+    return physical(root) / DATABASE
+
+
+def location_warnings(root):
     path = Path(root).absolute()
-    if ".." in path.parts or path.resolve() != path:
-        raise Invalid("Use an explicit KB path without links or parent traversal")
-    return path / DATABASE
+    parts = [part.casefold() for part in path.parts[1:]]
+    sync = ("dropbox", "google drive", "googledrive", "onedrive", "icloud drive",
+            "mobile documents", "cloudstorage")
+    if (path.anchor.startswith(("//", "\\\\")) or (parts and parts[0] in {"net", "network", "afs"})
+            or any(p in sync or p.startswith(("onedrive - ", "dropbox (", "googledrive-"))
+                   for p in parts)):
+        return ["Possible synced or network location. Use local unsynced storage for a live KB."]
+    return []
 
 
 def initialize(root, purpose):
@@ -81,7 +74,7 @@ def initialize(root, purpose):
     probe()
     path = location(root)
     path.parent.mkdir(mode=0o700)
-    with path.open("xb"):
+    with private_file(path):
         pass
     try:
         with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
@@ -98,58 +91,173 @@ def initialize(root, purpose):
         raise
 
 
+class PendingRecovery(Invalid):
+    """SQLite cannot safely open this interrupted transaction read-only."""
+
+
+class WrongKB(Invalid):
+    """The selected collection does not match the requested identity."""
+
+
+class Withdrawn(Invalid):
+    """The source is closed to further revisions."""
+
+
+class SchemaError(Invalid):
+    def __init__(self, found):
+        if found in EARLIER_READERS:
+            advice = f"See the README for reader {EARLIER_READERS[found]}"
+        elif found == SCHEMA:
+            advice = "The durable layout differs. Check a verified backup"
+        else:
+            advice = "Identify the software that created this database"
+        super().__init__(f"Unsupported KB schema. Found schema {found}. "
+                         f"Kaybee reader {READER_VERSION} supports schema {SCHEMA} only. "
+                         f"Preserve the original. {advice}")
+
+
+def _layout(db):
+    # Search tables can be missing during rebuild. Compare durable definitions
+    # including constraints and indexes, independently of the version marker.
+    return tuple(map(tuple, db.execute("""
+        SELECT type, name, sql FROM sqlite_master
+        WHERE tbl_name IN ('kb', 'sources', 'captures', 'actions', 'dependencies')
+           OR type IN ('trigger', 'view')
+        ORDER BY type, name
+    """)))
+
+
+@cache
+def _expected_layout():
+    with closing(sqlite3.connect(":memory:")) as reference:
+        reference.executescript(DDL)
+        return _layout(reference)
+
+
 @contextmanager
-def connection(root, *, write=False, expected_id=None):
-    path = location(root)
-    if path.is_symlink() or not path.is_file():
-        raise Invalid("No regular Kaybee database at the selected root")
-    if write and (path.parent / "manifest.json").exists():
-        raise Invalid("Restore the backup to a new location before writing")
+def _transaction(path, write, expected_id, timing):
     mode = "rw" if write else "ro"
-    with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=1.0)) as db:
+    timeout = WRITER_WAIT_MS / 1000 if write else 1.0
+    with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=timeout)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
-        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
-            raise Invalid("Unsupported KB schema. Keep the original and use its matching reader")
+        # SQLite serializes writers across threads and processes for this file.
+        started = monotonic()
+        try:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        finally:
+            timing["begin_ms"] = round((monotonic() - started) * 1000)
+        if write:
+            remaining = max(0, WRITER_WAIT_MS - timing["begin_ms"])
+            db.execute(f"PRAGMA busy_timeout={remaining}")
+        try:
+            found = db.execute("PRAGMA user_version").fetchone()[0]
+        except sqlite3.Error as exc:
+            if (not write and getattr(exc, "sqlite_errorcode", 0) == getattr(sqlite3, "SQLITE_READONLY_ROLLBACK", 776)
+                    and path.with_name(path.name + "-journal").is_file()):
+                raise PendingRecovery("Pending rollback journal. Preserve the entire directory. "
+                                      "Explicit recovery requires a writable isolated copy") from exc
+            raise
+        if found != SCHEMA or _layout(db) != _expected_layout():
+            raise SchemaError(found)
+        if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+            raise Invalid("Unsupported journal mode. Preserve all files and use the original reader")
         if db.execute("SELECT count(*) FROM kb").fetchone()[0] != 1:
             raise Invalid("Invalid KB identity")
         if expected_id is not None and metadata(db)["id"] != expected_id:
-            raise Invalid("Unexpected KB identity")
+            raise WrongKB("Unexpected KB identity")
         yield db
-        db.commit()
+        started = monotonic()
+        try:
+            db.commit()
+        finally:
+            timing["commit_ms"] = round((monotonic() - started) * 1000)
 
 
-def metadata(db):
-    return db.execute("SELECT * FROM kb").fetchone()
+@contextmanager
+def connection(root, *, write=False, expected_id=None, timing=None):
+    timing = {} if timing is None else timing
+    path = location(root)
+    physical(path)
+    if not path.is_file():
+        raise Invalid("No regular Kaybee database at the selected root")
+    # Even a normal read-only open of an older WAL file may create sidecars.
+    # This unlocked header probe can only reject. Never serve data from it.
+    journal = physical(path.with_name(path.name + "-journal"))
+    if not journal.exists():
+        try:
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as header:
+                found = header.execute("PRAGMA user_version").fetchone()[0]
+                if found != SCHEMA:
+                    raise SchemaError(found)
+        except sqlite3.DatabaseError as exc:
+            # An intervening commit can invalidate the unlocked schema read.
+            # A locked read must still reject actual corruption below.
+            if (getattr(exc, "sqlite_errorcode", 0) & 255) != 11:
+                raise
+    with _transaction(path, False, expected_id, {} if write else timing) as reader:
+        if not write:
+            yield reader
+            return
+        expected_id = metadata(reader)["id"]
+    if physical(path.parent / "manifest.json").exists():
+        raise Invalid("Restore the backup to a new location before writing")
+    # A replacement between opens must also pass the checks under the lock.
+    physical(path)
+    try:
+        with _transaction(path, True, expected_id, timing) as writer:
+            yield writer
+    except sqlite3.Error as exc:
+        exc.kaybee_timing = dict(timing)
+        raise
 
 
-def check_base(db, base):
-    if base != metadata(db)["snapshot"]:
-        raise Invalid("Snapshot changed. Read status and check the evidence again")
+def validate_text(data):
+    if len(data) > MAX_BYTES:
+        raise Invalid(f"Local file exceeds {MAX_BYTES} bytes")
+    if b"\x00" in data or not candidates.has_text(data.decode("utf-8-sig")):
+        raise Invalid("Expected searchable text without NUL bytes")
 
 
-def prepare(path, origin, key, *, limit=None):
+def _machine_text(data):
+    from .protocol import LIMITS
+    limit = LIMITS["source_bytes"]
+    if len(data) > limit:
+        raise Invalid(f"Local file exceeds {limit} bytes")
+    if b"\x00" in data or not data.decode("utf-8-sig").strip():
+        raise Invalid("Expected nonempty text without NUL bytes")
+
+
+def prepare(path, origin, key, *, replay_root=None, expected_id=None, limit=None):
     label(origin, "Origin")
     label(key, "Receipt key")
     if path.suffix.lower() not in {".txt", ".md", ".markdown"}:
         raise Invalid("Expected a UTF-8 .txt, .md or .markdown file")
+    if limit is not None:
+        # Protocol admission is independent of legacy local replay.
+        data = read_file(path, limit=limit)
+        _machine_text(data)
+        return data
+    limit = MAX_BYTES
+    size = physical(path).lstat().st_size
+    if size > limit and replay_root is not None:
+        # Only an existing receipt of exactly this size can need legacy admission.
+        # receive still compares all original bytes and fields under the writer lock.
+        with connection(replay_root, expected_id=expected_id) as reader:
+            old = reader.execute("""
+                SELECT receipt_key, length(content) FROM sources NOT INDEXED WHERE receipt_key=?
+            """, (key,)).fetchone()
+            if old and tuple(old) == (key, size):
+                limit = size
     data = read_file(path, limit=limit)
-    if b"\x00" in data or not data.decode("utf-8-sig").strip():
-        raise Invalid("Expected nonempty text without NUL bytes")
+    if replay_root is None:
+        validate_text(data)
     return data
-
-
-def seal(db, *, health=None):
-    checksum = integrity.inventory(db, full=True)
-    token = metadata(db)["snapshot"]
-    db.execute("UPDATE kb SET state_digest=?", (integrity.state_digest(token, checksum),))
-    integrity.seal_index(db, health=health)
 
 
 def receipt(db, key):
     row = db.execute("SELECT * FROM sources WHERE receipt_key=?", (key,)).fetchone()
-    if not row:
+    if not row or row["receipt_key"] != key:
         raise Invalid("Unknown receipt key in this snapshot")
     if not isinstance(row["content"], bytes) or digest(row["content"]) != row["sha256"]:
         raise Invalid("Stored source digest mismatch")
@@ -159,7 +267,10 @@ def receipt(db, key):
 
 
 def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
-            effective_from=None, effective_until=None, derived_from=None, _health=None):
+            effective_from=None, effective_until=None, derived_from=None,
+            check_candidates=False, separate=False, _health=None, machine=False):
+    if machine:
+        _machine_text(data)
     if isinstance(key, str) and key.startswith(captures.PREFIX):
         raise Invalid("Reserved receipt key")
     if predecessor is not None and captures.read(db, predecessor):
@@ -170,13 +281,19 @@ def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
     integrity.check_records(db, full=True)
     old = db.execute("SELECT * FROM sources WHERE receipt_key=?", (key,)).fetchone()
     same = old is not None and (
-        old["origin"] == origin and old["content"] == data and
+        old["receipt_key"] == key and old["origin"] == origin and old["content"] == data and
         old["predecessor"] == predecessor and old["derived_from"] == derived_from and
         old["effective_from"] == effective_from and old["effective_until"] == effective_until and
         (old["source_id"] if old["predecessor"] else None) == source_id)
 
     def append():
+        if not machine:
+            validate_text(data)
         integrity.require_index(db)
+        matches = None
+        if check_candidates or separate:
+            matches = candidates.check(db, data, origin, source_id=source_id,
+                                       predecessor=predecessor, separate=separate)
         if predecessor is None and source_id is None:
             target = uuid4().hex
         elif not predecessor or not source_id or source(db, predecessor)["source_id"] != source_id:
@@ -185,8 +302,11 @@ def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
             target = source_id
         if derived_from is not None:
             source(db, derived_from)
-        return _append(db, data, origin, key, target, predecessor, effective_from,
+        result = _append(db, data, origin, key, target, predecessor, effective_from,
                        effective_until, derived_from, _health=_health)
+        if matches is not None:
+            result["candidates"] = matches
+        return result
 
     result, replayed = engine.ingest(
         db, base, metadata(db)["snapshot"], old, same, append,
@@ -195,10 +315,18 @@ def receive(db, data, origin, key, base, *, source_id=None, predecessor=None,
     return dict(receipt(db, key), replayed=True) if replayed else result
 
 
+def append_capture(db, data, origin, key, source_id, predecessor, *, capture, batch_token):
+    """Append one prevalidated item inside the caller's strict batch transaction."""
+    if not db.in_transaction or not capture or not batch_token or not key.startswith(captures.PREFIX):
+        raise Invalid("Expected an active capture batch")
+    return _append(db, data, origin, key, source_id, predecessor,
+                   capture=capture, batch_token=batch_token)
+
+
 def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
             effective_until=None, derived_from=None, *, capture=None, batch_token=None, _health=None):
     if source_id in actions.withdrawn(db):
-        raise Invalid("Cannot extend a withdrawn source")
+        raise Withdrawn("Cannot extend a withdrawn source")
     revision, token = uuid4().hex, batch_token or uuid4().hex
     db.execute("""
         INSERT INTO sources(source_id, revision, predecessor, receipt_id, receipt_key,
@@ -220,17 +348,6 @@ def _append(db, data, origin, key, source_id, predecessor, effective_from=None,
     return dict(receipt(db, key), replayed=False)
 
 
-def source(db, revision):
-    if not isinstance(revision, str):
-        raise Invalid("Expected a source revision ID")
-    row = db.execute("SELECT * FROM sources WHERE revision=?", (revision,)).fetchone()
-    if not row:
-        raise Invalid("Unknown source revision")
-    if not isinstance(row["content"], bytes) or digest(row["content"]) != row["sha256"]:
-        raise Invalid("Stored source digest mismatch")
-    return row
-
-
 def original(db, revision):
     """Return the verified input representation, including binary originals."""
     integrity.check_records(db, full=True)
@@ -239,56 +356,88 @@ def original(db, revision):
     return capture["raw"] if capture else row["content"]
 
 
-def passage(db, revision, start, end):
+def passage(db, revision, start, end, **filters):
     integrity.check_records(db)
     row = source(db, revision)
     data = row["content"]
     cite = evidence(revision, data, start, end, row["sha256"])
     return {"origin": row["origin"], "received": row["received"], "citation": captures.annotate(db, cite),
             "source_id": row["source_id"], "sequence": row["sequence"],
-            "context": context(data, start, end)}
+            "context": context(data, start, end), "standing": history.standing(db, **filters)[revision]}
 
 
 def search(db, query, limit, offset, **filters):
+    result, _ = search_with_health(db, query, limit, offset, **filters)
+    return result
+
+
+def search_with_health(db, query, limit, offset, *, machine=False, **filters):
+    """Audit the originals and postings once before selecting trusted metadata."""
+    if not db.in_transaction:
+        raise Invalid("Search requires a pinned transaction")
+    health = integrity.require_index(db)
     if not 1 <= limit <= 12 or not 0 <= offset < 2**63 - 1:
         raise Invalid("Limit must be 1 to 12 and offset must be nonnegative")
-    terms = engine.literal_terms(re.findall(r"[^\W_]+", label(query, "Query")),
+    text = label(query, "Query")
+    normalized = text if machine else unicodedata.normalize("NFC", text)
+    terms = engine.literal_terms(re.findall(r"[^\W_]+", normalized),
                                  "Use 1 to 48 distinct search words")
     integrity.check_records(db, full=True)
     selected = history.select(db, **filters)
     if not filters.get("history"):
         actions.exclude_withdrawn(db, selected, filters.get("through"), filters.get("as_of"))
     db.create_function("selected", 1, lambda rev: rev in selected)
+    expression = " OR ".join(f'"{term}"' for term in terms)
+
+    expected = integrity.expected_matches(db, expression, selected)
 
     def ranked(words, skip, take):
-        expression = " OR ".join(f'"{term}"' for term in words)
-        return db.execute("""
-        SELECT p.*, f.body, s.origin, s.received, s.sha256, s.source_id, s.sequence,
-               s.predecessor, s.derived_from, s.effective_from, s.effective_until,
-               substr(s.content, p.start+1, p.end-p.start) AS original
-        FROM search_index AS f JOIN passages p ON f.rowid=p.id
-        JOIN sources s ON s.revision=p.revision
-        WHERE search_index MATCH ? AND selected(p.revision)
-        ORDER BY bm25(search_index), p.id LIMIT ? OFFSET ?
+        rows = db.execute("""
+            SELECT p.*, c.raw_sha256, c.metadata, c.captured, f.body, s.origin, s.received, s.sha256, s.source_id, s.sequence,
+                   s.predecessor, s.derived_from, s.effective_from, s.effective_until,
+                   substr(s.content, p.start+1, p.end-p.start) AS original
+            FROM search_index AS f JOIN passages p ON f.rowid=p.id
+            JOIN sources s ON s.revision=p.revision
+            LEFT JOIN captures c ON c.revision=p.revision
+            WHERE search_index MATCH ? AND selected(p.revision)
+            ORDER BY bm25(search_index), p.id LIMIT ? OFFSET ?
         """, (expression, take, skip)).fetchall()
+        if [row["id"] for row in rows] != expected[skip:skip + take]:
+            raise Invalid("Inconsistent indexed page")
+        return rows
+
+    total = None if machine else db.execute("""
+        SELECT count(*) FROM search_index f JOIN passages p ON f.rowid=p.id
+        WHERE search_index MATCH ? AND selected(p.revision)
+    """, (expression,)).fetchone()[0]
+    if total is not None and total != len(expected):
+        raise Invalid("Inconsistent index match count")
+    states = None if machine else history.standing(db, **{k: filters[k] for k in
+                                    ("through", "as_of", "effective_at") if k in filters})
 
     def reopen(row):
         info = {k: row[k] for k in ("source_id", "sequence", "predecessor", "derived_from",
                                     "effective_from", "effective_until")}
+        if states is not None:
+            info["standing"] = states[row["revision"]]
         return row["original"], row["body"], {**info, "effective_uncertain": selected[row["revision"]],
                      "origin": row["origin"], "received": row["received"],
-                     "heading": row["heading"], "citation": captures.annotate(db, {
+                     "heading": row["heading"], "citation": captures.annotate_verified(row, {
                          "revision": row["revision"], "start": row["start"], "end": row["end"],
                          "source_sha256": row["sha256"], "sha256": digest(row["original"]),
                          "text": row["body"]})}
 
     hits, following = engine.search(terms, offset, limit, ranked, reopen)
-    return {"eligible_revisions": len(selected), "uncertain_revisions": sum(selected.values()),
-            "match": "any literal term, ranked by BM25", "terms": list(terms), "hits": hits,
-            "offset": offset, "next_offset": following}
+    result = {"eligible_revisions": len(selected), "uncertain_revisions": sum(selected.values()),
+              "match": "any literal term, ranked by BM25", "terms": list(terms), "hits": hits,
+              "offset": offset, "next_offset": following}
+    if not machine:
+        candidates.duplicates(hits)
+        result.update(total=total, remaining=max(0, total - offset - limit))
+    return result, health
 
 
-def verify(db, answer):
+def verify(db, answer, *, report=None, **filters):
     integrity.check_records(db)
     if not isinstance(answer, dict) or set(answer) != {"claims"}:
         raise Invalid("Expected a citation map with a claims list")
@@ -296,6 +445,7 @@ def verify(db, answer):
     if not isinstance(claims, list) or not claims:
         raise Invalid("Expected at least one claim")
     checked = 0
+    uses = {}
     for item in claims:
         if not isinstance(item, dict) or set(item) != {"claim", "evidence"}:
             raise Invalid("Each claim needs claim and evidence fields")
@@ -311,4 +461,11 @@ def verify(db, answer):
             if captures.annotate(db, expected) != cite:
                 raise Invalid(f"Citation {checked + 1} differs from original bytes or digest")
             checked += 1
+            span = (row["revision"], cite["start"], cite["end"])
+            uses[span] = uses.get(span, 0) + 1
+    if report is not None:
+        states = history.standing(db, **filters)
+        report.update(distinct_spans=len(uses), spans=[
+            dict(revision=rev, start=start, end=end, uses=count, **states[rev])
+            for (rev, start, end), count in uses.items()])
     return {"claims": len(claims), "verified_citations": checked, "meaning_checked": False}

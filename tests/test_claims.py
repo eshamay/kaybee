@@ -90,6 +90,7 @@ class Claims(unittest.TestCase):
         self.selected["x"] = False
         self.add("p2", claim="p", previous="p", reason="New account", support=["z"])
         self.assertEqual(self.view()["q"]["missing"], ["p"])
+        self.assertEqual(self.view()["q"]["missing_reasons"], {"p": ["superseded"]})
         self.assertTrue(self.view()["s"]["stale"])
         self.assertFalse(self.view()["p2"]["stale"])
 

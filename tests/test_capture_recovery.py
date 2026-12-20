@@ -8,7 +8,6 @@ import multiprocessing
 import os
 from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -16,7 +15,7 @@ from kaybee import store
 from kaybee.connectors import Capture, Page
 from kaybee.evidence import Invalid
 from kaybee.ingest import ingest, lookup
-from tests.museum import ROOT, call
+from tests.museum import call, workspace
 
 
 QUOTE = "Café 🌱\r\nSeed count 12."
@@ -66,7 +65,7 @@ def interrupt(root, kb_id, base, after):
 
 class CaptureRecovery(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory(dir=ROOT)
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.root = self.folder / "active"
@@ -79,6 +78,70 @@ class CaptureRecovery(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertIn("leaf-2", result["omissions"])
         return result["receipts"][0]
+
+    def test_incomplete_indexed_batch_never_replays(self):
+        saved = submit(self.root, self.kb_id, self.base, "together", OTHER, ITEM)
+        self.assertEqual(len(saved["receipts"]), 2)
+        before = inventory(self.root)
+        path = store.location(self.root)
+        raw = path.read_bytes()
+
+        class MissingFirst(sqlite3.Connection):
+            def execute(self, sql, params=()):
+                if "from captures" in sql.lower() and "operation=?" in sql.replace(" ", "").lower():
+                    sql = sql.replace("ORDER BY", "AND ordinal>0 ORDER BY")
+                return super().execute(sql, params)
+
+        with patch.object(sqlite3, "connect", partial(sqlite3.connect, factory=MissingFirst)):
+            with self.assertRaises(Invalid):
+                lookup(self.root, "together", self.kb_id)
+            for key in ("together", "fresh"):
+                refused = submit(self.root, self.kb_id, saved["snapshot"], key, OTHER, ITEM)
+                self.assertEqual((refused["code"], refused["effect"]), ("store", "none"))
+        self.assertEqual(inventory(self.root), before)
+        self.assertEqual(path.read_bytes(), raw)
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("UPDATE captures SET ordinal=2 WHERE ordinal=0")
+            db.commit()
+        damaged = path.read_bytes()
+        with self.assertRaises(Invalid):
+            lookup(self.root, "together", self.kb_id)
+        self.assertEqual(path.read_bytes(), damaged)
+
+    def test_truncated_final_lookup_cannot_report_complete(self):
+        a = replace(ITEM, omissions=())
+        saved = submit(self.root, self.kb_id, self.base, "both", a, OTHER)
+        self.assertEqual(saved["status"], "complete")
+        self.assertEqual(len(saved["receipts"]), 2)
+        path = store.location(self.root)
+        before = path.read_bytes()
+
+        class MissingLast(sqlite3.Connection):
+            seeks = 0
+
+            def execute(self, sql, params=()):
+                if "from captures" in sql.lower() and "operation=?" in sql.replace(" ", "").lower():
+                    self.seeks += 1
+                    if self.seeks == 2:
+                        sql += " LIMIT 1"
+                return super().execute(sql, params)
+
+        with patch.object(sqlite3, "connect", partial(sqlite3.connect, factory=MissingLast)):
+            with self.assertRaises(Invalid):
+                lookup(self.root, "both", self.kb_id)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_connected_replay_warns_about_degraded_search(self):
+        first = self.first()
+        with store.connection(self.root, write=True) as db:
+            db.execute("DELETE FROM index_state")
+        path = store.location(self.root)
+        before = path.read_bytes()
+        for result in (lookup(self.root, "first", self.kb_id),
+                       submit(self.root, self.kb_id, self.base, "first", ITEM)):
+            self.assertEqual(result["receipts"], [dict(first, replayed=True)])
+            self.assertIn("Degraded search index", " ".join(result.get("warnings", [])))
+        self.assertEqual(path.read_bytes(), before)
 
     def test_schema_two_marker_refused_unchanged(self):
         path = self.root / store.DATABASE

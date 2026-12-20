@@ -1,18 +1,17 @@
 """Reopen museum evidence through the CLI, including independent interventions."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 
 from kaybee import store
 from kaybee.evidence import Invalid
 from tests.gallery import build, claim, commit, EARLY, FIXTURE, LATE, NOON, probe
-from tests.museum import call
+from tests.museum import call, workspace
 
 
 class Gallery(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory()
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name).resolve()
         self.root = self.folder / "gallery"

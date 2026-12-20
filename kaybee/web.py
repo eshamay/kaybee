@@ -5,8 +5,8 @@ import json
 import re
 from urllib.parse import urljoin, urlsplit
 
-from .connectors import Capture, Failure, MAX_REFS, MAX_SEGMENTS, Page
-from .transport import response
+from .connectors import Capture, Failure, MAX_CURSOR, MAX_REFS, MAX_SEGMENTS, Page
+from .transport import media_type, response
 
 
 def _https(url):
@@ -111,8 +111,7 @@ class _Sections(HTMLParser):
 
 
 def _extract(url, reply, allowed, pdf):
-    kind, _, options = reply.media.partition(";")
-    kind = kind.strip().lower()
+    kind = media_type(reply.media)
     if kind == "application/pdf" and pdf is not None:
         item = pdf(url, reply.body, url, reply.version)
         if type(item) is not Capture or item.ref != url or item.raw != reply.body:
@@ -120,6 +119,7 @@ def _extract(url, reply, allowed, pdf):
         return item, set()
     if kind not in ("text/plain", "text/markdown", "text/html"):
         raise Failure("unsupported")
+    options = reply.media.partition(";")[2]
     if options and not re.fullmatch(r'\s*charset\s*=\s*(?:"utf-8"|utf-8)\s*', options, re.I):
         raise Failure("unsupported")
     try:
@@ -186,6 +186,12 @@ class Web:
         pending.update(links - seen)
         next_cursor = None
         if pending:
-            next_cursor = json.dumps([[i for i, u in enumerate(urls) if u in group]
-                                      for group in (seen, pending)])
+            groups = [[i for i, u in enumerate(urls) if u in group] for group in (seen, pending)]
+            # Both arrays are nonempty. Account for the brackets and comma separators
+            # before serializing a cursor the collector cannot accept.
+            size = len("[[], []]") + sum(len(str(i)) for group in groups for i in group)
+            size += len(", ") * (len(seen) + len(pending) - 2)
+            if size > MAX_CURSOR:
+                raise Failure("invalid_cursor", detail="cursor_capacity")
+            next_cursor = json.dumps(groups)
         return Page((item,), next_cursor)

@@ -4,10 +4,10 @@ from dataclasses import replace
 import json
 import re
 
-from .connectors import (MAX_BYTES, MAX_PAGES, MAX_REFS, MAX_SEGMENTS,
+from .connectors import (MAX_BYTES, MAX_CURSOR, MAX_PAGES, MAX_REFS, MAX_SEGMENTS,
                          Failure, Page, capture_size, check_safe, collect)
 from .google import Docs, Sheets, _unique
-from .transport import fetch, response
+from .transport import fetch, media_type, response
 
 FILES = "https://www.googleapis.com/drive/v3/files"
 DOC = "application/vnd.google-apps.document"
@@ -33,9 +33,10 @@ class Drive:
 
     def _route(self, file, name, mime, version):
         origin = f"Drive folder {self.folder} file {file} version {version} name {name}"
+        mime = media_type(mime)
         if mime == PDF and self.pdf:
             reply = response(self.get, FILES + "/" + file, {"alt": "media", "supportsAllDrives": "true"})
-            if reply.media.partition(";")[0] != PDF:
+            if media_type(reply.media) != PDF:
                 raise Failure("invalid")
             result = self.pdf("drive:" + file, reply.body, origin, reply.version)
             if result.raw != reply.body or result.ref != "drive:" + file:
@@ -46,7 +47,9 @@ class Drive:
             return None
         if not isinstance(reader, Docs if mime == DOC else Sheets):
             raise Failure("invalid")
-        items, gaps = collect(reader, file, {file})
+        # The outer collector enforces text admission. Ingest may defer that
+        # one check until it has compared the entire selection with a receipt.
+        items, gaps = collect(reader, file, {file}, allow_legacy_text=True)
         if len(items) != 1:
             raise Failure("incomplete")
         return replace(items[0], origin=origin, omissions=gaps)
@@ -61,7 +64,9 @@ class Drive:
             listing = json.loads(fetch(self.get, FILES, params).decode(), object_pairs_hook=_unique)
             files = listing["files"]
             more = listing.get("nextPageToken")
-            if more is not None and (type(more) is not str or not 0 < len(more) <= 8192):
+            if type(more) is str and len(more) > MAX_CURSOR:
+                raise Failure("invalid_cursor", detail="cursor_capacity")
+            if more is not None and (type(more) is not str or not more):
                 raise Failure("invalid_cursor")
             if type(files) is not list or len(files) > 100:
                 raise Failure("invalid")

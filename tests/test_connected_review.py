@@ -1,7 +1,6 @@
 """Reconcile all six offline capture paths and reopen the reviews after restore."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
@@ -14,7 +13,7 @@ from kaybee.slack import Slack
 from kaybee.transport import Response
 from kaybee.web import Web
 from tests import test_drive as drive, test_google as google, test_slack as slack
-from tests.museum import ROOT, call
+from tests.museum import call, workspace
 from tests.test_pdf import bulletin
 from tests.test_web import ARTICLE, Site
 
@@ -47,7 +46,7 @@ def readers(folder):
 
 class ConnectedReview(unittest.TestCase):
     def test_review_citations_and_native_gaps_survive_restore(self):
-        tmp = TemporaryDirectory(dir=ROOT)
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name)
         root, saved, restored = (folder / name for name in ("active", "saved", "restored"))

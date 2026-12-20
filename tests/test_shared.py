@@ -24,15 +24,68 @@ class Shared(unittest.TestCase):
 
     def test_caught_late_failure_rolls_back(self):
         with store.connection(self.root, write=True) as db:
-            db.execute("CREATE TRIGGER refuse AFTER INSERT ON index_state "
+            db.execute("CREATE TEMP TRIGGER refuse AFTER INSERT ON main.index_state "
                        "BEGIN SELECT RAISE(ABORT,'refused'); END")
-        with store.connection(self.root, write=True) as db:
             with self.assertRaisesRegex(sqlite3.IntegrityError, "refused"):
                 store.receive(db, b"Rose", "Rose", "key", self.base)
         with store.connection(self.root) as db:
             self.assertEqual(self.base, store.metadata(db)["snapshot"])
             self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone()[0], 0)
             integrity.validate(db)
+
+    def test_caught_receipt_error_allows_exact_retry(self):
+        with store.connection(self.root, write=True) as db:
+            before = integrity.validate(db), integrity.fingerprint(db)
+            with patch.object(store, "receipt", side_effect=evidence.Invalid("receipt failed")):
+                with self.assertRaisesRegex(evidence.Invalid, "receipt failed"):
+                    store.receive(db, b"Rose", "Rose", "key", self.base)
+        with store.connection(self.root) as db:
+            self.assertEqual((integrity.validate(db), integrity.fingerprint(db)), before)
+            self.assertEqual(store.metadata(db)["snapshot"], self.base)
+            self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone()[0], 0)
+        with store.connection(self.root, write=True) as db:
+            saved = store.receive(db, b"Rose", "Rose", "key", self.base)
+            self.assertFalse(saved["replayed"])
+        with store.connection(self.root) as db:
+            self.assertEqual(store.receipt(db, "key")["revision"], saved["revision"])
+            self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone()[0], 1)
+            integrity.validate(db)
+
+    def test_persistent_trigger_refused_on_reopen(self):
+        with store.connection(self.root, write=True) as db:
+            db.execute("CREATE TRIGGER extra AFTER INSERT ON index_state BEGIN SELECT 1; END")
+        path = store.location(self.root)
+        before = path.read_bytes()
+        for write in (False, True):
+            with self.assertRaises(store.SchemaError), store.connection(self.root, write=write):
+                self.fail("Admitted a persistent trigger")
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_protocol_file_preflight_and_catalog_last_page(self):
+        note = self.root.parent / "notice.txt"
+        with note.open("wb") as file:
+            file.truncate((16 << 20) + 1)
+        args = ["--kb", str(self.root), "--kb-id", self.kb, "--base", self.base]
+        request = protocol.request("receive", args + [
+            "--input", str(note), "--origin", "Notice", "--key", "large"])
+        with patch.object(store, "connection", side_effect=AssertionError("Opened too early")):
+            with self.assertRaisesRegex(evidence.Invalid, "16777216 bytes"):
+                cli.run(request, machine=True)
+        with store.connection(self.root, write=True) as db:
+            for key in ("one", "two"):
+                row = store.receive(db, b"Rose", "Notice", key, args[-1])
+                args[-1] = row["committed_snapshot"]
+        last = cli.run(protocol.request("catalog", args + ["--offset", "1"]), machine=True)
+        self.assertTrue(last["truncated"])
+        self.assertIsNone(last["result"]["next_offset"])
+        self.assertEqual([r["key"] for r in last["result"]["rows"]], ["two"])
+
+    def test_machine_writes_require_admissible_bytes(self):
+        with store.connection(self.root, write=True) as db:
+            for data in (b" ", b"ab\x00cd", b"a" * ((16 << 20) + 1)):
+                with self.subTest(size=len(data)), self.assertRaises(evidence.Invalid):
+                    store.receive(db, data, "Garden", "one", self.base, machine=True)
+                self.assertEqual(store.metadata(db)["snapshot"], self.base)
 
     def test_batches_and_positions(self):
         with store.connection(self.root, write=True) as db:

@@ -5,6 +5,11 @@ from dataclasses import dataclass
 from .connectors import Failure, check_safe
 
 
+def media_type(value):
+    """Compare types independently of parameters and preserve the original label."""
+    return value.partition(";")[0].strip().lower()
+
+
 @dataclass(frozen=True, slots=True)
 class Response:
     body: bytes
@@ -19,8 +24,10 @@ def response(get, url, params):
         reply = get(url, params)
     except Failure:
         raise
-    except Exception:
+    except TimeoutError:
         raise Failure("retry") from None
+    except Exception:
+        raise Failure("retry", detail="provider") from None
     if type(reply) is bytes:
         reply = Response(reply, "application/json")
     if (type(reply) is not Response or type(reply.body) is not bytes
@@ -34,6 +41,6 @@ def response(get, url, params):
 def fetch(get, url, params):
     """Return exact JSON response bytes. Authentication headers never enter a capture."""
     reply = response(get, url, params)
-    if reply.media.partition(";")[0].strip().lower() != "application/json":
+    if media_type(reply.media) != "application/json":
         raise Failure("invalid")
     return reply.body

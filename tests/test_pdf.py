@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +11,7 @@ from kaybee.drive import Drive, FILES
 from kaybee.pdf import PDF, Poppler
 from kaybee.transport import Response
 from kaybee.web import Web
+from tests.museum import workspace
 from tests.test_connectors import exercise
 
 
@@ -39,7 +39,7 @@ def bulletin(day):
 
 class PhysicalPages(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory()
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         folder = Path(tmp.name).resolve()
         self.paths = [folder / name for name in ("one.pdf", "two.pdf")]

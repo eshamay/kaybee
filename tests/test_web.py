@@ -1,7 +1,6 @@
 """Synthetic HTTPS responses. No socket, browser or document service."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 
 from kaybee import store
@@ -10,6 +9,7 @@ from kaybee.ingest import ingest
 from kaybee.pdf import PDF
 from kaybee.transport import Response
 from kaybee.web import Web
+from tests.museum import workspace
 from tests.test_connectors import exercise
 
 
@@ -82,7 +82,7 @@ class WebReader(unittest.TestCase):
         page = b'<h1>Index</h1><a href="notice">Bulletin</a>'
         site = Site({START: Response(page, "text/html")})
         reader = Web(site, start=START)
-        with TemporaryDirectory() as tmp:
+        with workspace() as tmp:
             root = Path(tmp).resolve() / "kb"
             store.initialize(root, "Selected pages")
             with store.connection(root) as db:

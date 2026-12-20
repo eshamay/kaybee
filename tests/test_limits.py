@@ -5,17 +5,17 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from kaybee import actions, integrity, store
 from kaybee.evidence import Invalid
+from tests.museum import workspace
 
 
 class InquiryLimits(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory()
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve() / "collection"
         store.initialize(self.root, "Evidence limits")
@@ -87,6 +87,10 @@ class InquiryLimits(unittest.TestCase):
             with self.assertRaises(Invalid):
                 self.apply(db, "oversized", [row])
             self.assertEqual(dict(store.metadata(db)), before)
+            escaped = dict(row, aliases=["\x9b" * 250 + str(n) for n in range(80)])
+            with self.assertRaises(Invalid):
+                self.apply(db, "escaped", [escaped])
+            self.assertEqual(dict(store.metadata(db)), before)
             row["aliases"] = row["aliases"][:115]
             self.apply(db, "smaller", [row])
         self.assertEqual(self.invoke("record", "--id", "point")["result"]["record"], row)
@@ -116,3 +120,38 @@ class InquiryLimits(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM sources").fetchone()[0], 1)
             self.assertEqual(actions.records(db, as_of="2026-05-05T00:00Z"), {})
             integrity.validate(db)
+    def test_large_conflict_leaves_ids(self):
+        with store.connection(self.root, write=True) as db:
+            note = store.receive(db, b"Log"*90, "log", "key", store.metadata(db)["snapshot"])
+            obs = [dict(type="observation", id="o" + str(i) + "x"*460,
+                        citation=store.passage(db, note["revision"], i*3, i*3+3)["citation"])
+                   for i in range(90)]
+            refs = [o["id"] for o in obs]
+            subject = dict(type="subject", id="s", name="S", scope="a", description="S", aliases=[])
+            self.apply(db, "base", [subject, *obs])
+            changes = [dict(type="claim", id=n, claim=n, scope="a", kind="report", subject="s",
+                            single=True, predicate=pred, value=n, text="Log", support=refs)
+                       for n, pred in (("Low", "price"), ("low", "price"), ("other", "costs"))]
+            event = self.apply(db, "match", changes)
+        reply = self.invoke("issues", "--scope", "a", "--limit", "1")
+        self.assertTrue(reply["truncated"])
+        result = reply["result"]
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["omitted_claims"], 2)
+        self.assertIn("case-sensitive values", result["comparison"].lower())
+        for side in ("left", "right"):
+            rid = result["items"][0][side]
+            item = self.invoke("record", "--id", rid, "--base", event["committed_snapshot"])
+            self.assertEqual(item["result"]["record"]["support"], refs)
+        with store.connection(self.root, write=True) as db:
+            later = store.receive(db, b"Updated", "log", "later", event["committed_snapshot"],
+                                  predecessor=note["revision"], source_id=note["source_id"])
+        for args in (("issues",), ("investigate", "--query", "Updated")):
+            reply = self.invoke(*args, "--scope", "a", "--limit", "1",
+                                "--base", later["committed_snapshot"])
+            self.assertTrue(reply["truncated"])
+            page = reply["result"]
+            row = page.get("assertions", page)["items"][0]
+            self.assertEqual(row["id"], "Low")
+            self.assertEqual(row["missing_count"], len(refs))
+            self.assertEqual(row["reason_summary"], ["superseded"])

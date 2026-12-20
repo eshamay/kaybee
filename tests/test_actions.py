@@ -7,13 +7,12 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 from kaybee import actions, integrity, store
 from kaybee.evidence import Invalid
-from tests.museum import ROOT, call
+from tests.museum import ROOT, call, workspace
 
 
 def inventory(root):
@@ -27,7 +26,7 @@ def inventory(root):
 
 class ActionTests(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory(dir=ROOT)
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.root = self.folder / "active"
@@ -69,6 +68,53 @@ class ActionTests(unittest.TestCase):
             self.base = store.metadata(db)["snapshot"]
             self.assertEqual(receipt["committed_snapshot"], self.base)
             return receipt
+
+    def test_caught_receipt_failure_is_atomic(self):
+        before = inventory(self.root)
+        digest = self.proposal("batch", self.draft)
+        with store.connection(self.root, write=True) as db:
+            index = integrity.validate(db), integrity.fingerprint(db)
+            with patch.object(actions, "receipt", side_effect=Invalid("late receipt")):
+                with self.assertRaisesRegex(Invalid, "late receipt"):
+                    actions.apply(db, "batch", self.base, self.draft, digest)
+        self.assertEqual(inventory(self.root), before)
+        with store.connection(self.root) as db:
+            self.assertEqual((integrity.validate(db), integrity.fingerprint(db)), index)
+            with self.assertRaisesRegex(Invalid, "Unknown action"):
+                actions.receipt(db, "batch")
+        self.assertFalse(self.commit("batch", self.draft)["replayed"])
+        after = inventory(self.root)
+        self.assertEqual([r[1] for r in after["actions"]], ["batch"])
+        self.assertEqual(after["sources"], before["sources"])
+        self.assertEqual(set(after["dependencies"]), {("notice", "source", self.receipt["revision"]),
+                                                     ("c1", "support", "notice")})
+
+    def test_indexed_identities_and_reverse_edges_must_be_complete(self):
+        with store.connection(self.root) as db:
+            cite = store.passage(db, self.receipt["revision"], 0, 7)["citation"]
+        draft = self.draft + [dict(self.draft[1], id="other", citation=cite)]
+        self.commit("batch", draft)
+        path = store.location(self.root)
+        before = path.read_bytes()
+        for route in ("sourceswherereceipt_key=?", "sourceswhererevision=?", "sourceswherereceipt_id=?",
+                      "actionswherekey=?", "whereref=?"):
+            class Missing(sqlite3.Connection):
+                def execute(self, sql, params=()):
+                    if route in "".join(sql.lower().split()):
+                        return super().execute(sql + (" LIMIT 1" if route == "whereref=?" else " LIMIT 0"),
+                                               params)
+                    return super().execute(sql, params)
+
+            with self.subTest(route=route), closing(Missing(path)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN IMMEDIATE")
+                with self.assertRaises(Invalid):
+                    integrity.validate_primary(db)
+                for key in ("first", "unrelated"):
+                    with self.assertRaises(Invalid):
+                        store.receive(db, b"Different", "Notice", key, self.base)
+                db.commit()
+            self.assertEqual(path.read_bytes(), before)
 
     def test_preview_binds_key_content_and_base(self):
         args = ["--key", "batch", "--input", self.file, "--base", self.base]
@@ -218,6 +264,28 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(len(old), 2)
         with store.connection(self.root) as db:
             self.assertEqual(store.original(db, self.receipt["revision"]), b"Crate 6 stays sealed.")
+
+        cite = self.draft[1]["citation"]
+        self.file.write_text(json.dumps({"claims": [{"claim": "same", "evidence": [cite, cite]}]}))
+        check = call(self.root, "verify-citations", "--input", self.file,
+                     "--base", self.base, "--as-of", self.receipt["received"])
+        self.assertEqual(check["result"]["verified_citations"], 2)
+        self.assertEqual(check["standing"]["distinct_spans"], 1)
+        detail = check["standing"]["spans"][0]
+        self.assertEqual(detail["uses"], 2)
+        self.assertTrue(detail["requested"]["eligible"])
+        self.assertIn("withdrawn", detail["current"]["reasons"])
+        self.assertIn("superseded", detail["current"]["reasons"])
+        self.assertIn(second["revision"], detail["current"]["successors"])
+        self.assertIn("withdrawn", " ".join(check["warnings"]))
+        issues = call(self.root, "issues", "--scope", "depot", "--base", self.base)
+        stale = next(i for i in issues["result"]["items"] if i["type"] == "stale")
+        self.assertEqual(stale["missing_reasons"]["notice"], ["withdrawn", "superseded"])
+        self.assertTrue(all("withdrawn" in h["standing"]["current"]["reasons"] for h in old))
+        result = call(self.root, "passage", "--revision", cite["revision"], "--bytes",
+                      f"0:{cite['end']}", "--through", "0")["result"]
+        self.assertEqual(result["citation"], cite)
+        self.assertIn("after_cutoff", result["standing"]["requested"]["reasons"])
 
     def test_crash_and_identical_retry(self):
         before = inventory(self.root)

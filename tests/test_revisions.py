@@ -3,12 +3,11 @@
 from datetime import datetime
 from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from kaybee import store
-from tests.museum import ROOT, FIXTURES, call
+from tests.museum import FIXTURES, call, workspace
 
 URL = "https://museum.example/bulletin"
 CORRECTION = b"Correction for Friday. Case 4 will be uncovered at noon."
@@ -19,7 +18,7 @@ END = "2026-05-09T00:00:00-07:00"
 
 class Revisions(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory(dir=ROOT)
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.root = self.folder / "museum"
@@ -40,6 +39,11 @@ class Revisions(unittest.TestCase):
         self.file.write_bytes(CORRECTION)
         second = self.receive_on("05", "two", first["committed_snapshot"], NOON,
                                  predecessor=first["revision"], source_id=first["source_id"])
+        item = call(self.root, "passage", "--revision", first["revision"], "--bytes", "0:5",
+                    "--base", second["committed_snapshot"], "--effective-at", "2025-01-01T00:00Z")
+        standing = item["result"]["standing"]
+        self.assertEqual(standing["requested"]["reasons"], ["outside_interval"])
+        self.assertEqual(standing["current"]["reasons"], ["superseded"])
         self.file.unlink()
         self.assertEqual(first["source_id"], second["source_id"])
         self.assertNotEqual(first["receipt_id"], second["receipt_id"])

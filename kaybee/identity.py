@@ -4,19 +4,20 @@ from collections import defaultdict
 import json
 from unicodedata import normalize
 
-from . import captures, store
+from . import captures, integrity
+from .validation import label
 from .evidence import Invalid, evidence
 
 
 def _name(value):
-    return normalize("NFC", store.label(value, "Name").strip().casefold())
+    return normalize("NFC", label(value, "Name").strip().casefold())
 
 
 def resolve(records, alias, scope=None):
     """Keep every candidate. A scoped pick never settles an unscoped question."""
     key = _name(alias)
     if scope is not None:
-        store.label(scope, "Scope")
+        label(scope, "Scope")
     candidates = []
     pick = None
     for record in records.values():
@@ -35,7 +36,7 @@ def resolve(records, alias, scope=None):
 
 
 def _observation(records, identifier):
-    record = records.get(store.label(identifier, "Observation ID"))
+    record = records.get(label(identifier, "Observation ID"))
     if not record or record["type"] != "observation":
         raise Invalid("Expected an earlier observation")
     return record
@@ -44,10 +45,12 @@ def _observation(records, identifier):
 def origins(records, ids):
     """Follow stated dependencies only. Equal text says nothing about independence."""
     groups, unknown, derivations = [], [], {}
+    by_text = defaultdict(dict)
     for identifier in ids:
         if identifier in derivations:
             continue
         current = _observation(records, identifier)
+        cited = current["citation"]["text"]
         chain = []
         while "derived_from" in current:
             chain.append(current["derived_from"])
@@ -55,15 +58,25 @@ def origins(records, ids):
         derivations[identifier] = chain
         if "group" not in current:
             unknown.append(identifier)
-        elif current["group"] not in groups:
-            groups.append(current["group"])
-    return dict(groups=groups, unknown=unknown, derivations=derivations)
+        else:
+            group = current["group"]
+            if group not in groups:
+                groups.append(group)
+            # Consider both the requested passage and its declared origin.
+            for text in (cited, current["citation"]["text"]):
+                by_text[text.encode()][group] = None
+    equal = [list(names) for names in by_text.values() if len(names) > 1]
+    caution = "Groups are declared. Assess independence separately."
+    if equal:
+        caution += " Some groups cite identical bytes."
+    return dict(groups=groups, unknown=unknown, derivations=derivations,
+                equal_bytes=equal, caution=caution)
 
 
 def _check_span(db, citation):
     if not isinstance(citation, dict):
         raise Invalid("Expected a citation object")
-    row = store.source(db, citation.get("revision"))
+    row = integrity.source(db, citation.get("revision"))
     span = evidence(row["revision"], row["content"], citation.get("start"),
                     citation.get("end"), row["sha256"])
     # Compare canonical JSON too. Python equality alone equates 0 and False.
@@ -79,9 +92,9 @@ def validate(db, records, change):
     if kind == "subject":
         if fields != {"scope", "name", "aliases", "description"}:
             raise Invalid("Expected subject scope, name, aliases and description")
-        store.label(change["scope"], "Scope")
-        store.label(change["description"], "Description")
-        store.label(change["name"], "Name")
+        label(change["scope"], "Scope")
+        label(change["description"], "Description")
+        label(change["name"], "Name")
         if not isinstance(change["aliases"], list):
             raise Invalid("Expected a list of aliases")
         # Exact IDs take priority in resolve, including in unscoped queries.
@@ -97,7 +110,7 @@ def validate(db, records, change):
         if fields != {"scope", "alias", "subject", "text", "basis"}:
             raise Invalid("Expected pick scope, alias, subject, text and basis")
         for field in fields:
-            store.label(change[field], field)
+            label(change[field], field)
         matches = resolve(records, change["alias"], change["scope"])
         if not matches["ambiguous"] or change["subject"] not in {
                 item["id"] for item in matches["candidates"]}:
@@ -105,7 +118,7 @@ def validate(db, records, change):
     elif kind == "review":
         if fields != {"scope", "citation"}:
             raise Invalid("Expected review scope and citation")
-        store.label(change["scope"], "Scope")
+        label(change["scope"], "Scope")
         _check_span(db, change["citation"])
     elif kind == "observation":
         if fields not in ({"citation"}, {"citation", "group", "basis"},
@@ -116,8 +129,8 @@ def validate(db, records, change):
         if any(r["type"] == kind and r["citation"] == cite for r in records.values()):
             raise Invalid("Reuse the existing observation for this span")
         if "group" in change:
-            store.label(change["group"], "Origin group")
-            store.label(change["basis"], "Origin basis")
+            label(change["group"], "Origin group")
+            label(change["basis"], "Origin basis")
             if row["derived_from"] is not None:
                 raise Invalid("A retelling cannot establish another independent origin")
         if "derived_from" in change:
@@ -152,7 +165,7 @@ def _ranges(segments, reviews):
 
 
 def coverage(db, records, scope, selected):
-    store.label(scope, "Scope")
+    label(scope, "Scope")
     reviews = defaultdict(list)
     for item in records.values():
         if item["type"] == "review" and item["scope"] == scope:

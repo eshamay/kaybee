@@ -6,6 +6,7 @@ import sys
 from unittest.mock import patch
 
 from kaybee import integrity, store
+from tests.museum import require_workspace
 
 
 def interrupt(parts):
@@ -15,6 +16,7 @@ def interrupt(parts):
 
 def main(root, text, base, step):
     root = Path(root)
+    require_workspace(root.parent)
     if not (root.parent / "input.txt").samefile(text) or root.name != "active":
         raise ValueError("Expected a recovery test fixture")
     with store.connection(root, write=True) as db:

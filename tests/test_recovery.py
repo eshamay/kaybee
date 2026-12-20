@@ -8,12 +8,11 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from kaybee import recovery, store
-from tests.museum import ROOT, FIXTURES, call
+from tests.museum import ROOT, FIXTURES, call, workspace
 
 
 def records(root):
@@ -28,7 +27,7 @@ def records(root):
 
 class Recovery(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory(dir=ROOT)
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.root = self.folder / "active"
@@ -68,6 +67,19 @@ class Recovery(unittest.TestCase):
     def restore(self, sha, fail=False):
         return call(self.backup, "restore", "--base", self.base, "--digest", sha,
                     "--destination", self.restored, fail=fail)
+
+    def test_swapped_originals_cannot_be_certified(self):
+        self.text.write_bytes(b"Changed notice")
+        self.base = self.receive("next", self.base)["snapshot"]
+        a, b = records(self.root)[1]
+        self.damage("UPDATE sources SET content=CASE sequence WHEN 1 THEN ? ELSE ? END", (b[-1], a[-1]))
+        before = self.path.read_bytes()
+        for flags in ((), ("--primary-only",)):
+            call(self.root, "backup", "--base", self.base, "--destination", self.backup, *flags, fail=True)
+            self.assertFalse(self.backup.exists())
+        call(self.root, "search", "--query", "absent", fail=True)
+        self.receive("unrelated", self.base, fail=True)
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_degraded_search_and_rebuild(self):
         self.base = self.receive("second", self.base)["snapshot"]

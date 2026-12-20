@@ -2,18 +2,17 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from kaybee import store
 from kaybee.evidence import Invalid, passages
-from tests.museum import ROOT, FIXTURES, call, compare, replay
+from tests.museum import FIXTURES, call, compare, replay, workspace
 
 
 class FirstAnswer(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory(dir=ROOT)
+        temp = workspace()
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
         self.root = self.folder / "museum"
@@ -197,3 +196,35 @@ class FirstAnswer(unittest.TestCase):
         self.assertEqual(result["result"]["hits"][0]["citation"]["text"], payload)
         self.assertFalse(target.exists())
         self.assertEqual(call(self.root, "search", "--query", "absent")["result"]["hits"], [])
+    def test_exact_claim_contract(self):
+        rev = self.receive()["result"]["revision"]
+        with store.connection(self.root) as db:
+            cite = store.passage(db, rev, 0, 8)["citation"]
+            for claim in (dict(claim="é" * 256 + "a", evidence=[cite]),
+                          dict(claim="x", evidence=[cite], extra=True),
+                          dict(claim="x", evidence=[dict(cite, extra=True)])):
+                with self.assertRaises(Invalid):
+                    store.verify(db, {"claims": [claim]})
+
+    def test_normalization_and_last_page(self):
+        self.file.write_text("école\n\ne\u0301cole\n\nécole", encoding="utf-8")
+        base = self.receive()["snapshot"]
+        for term in ("école", "e\u0301cole"):
+            args = ("--query", term, "--limit", "2", "--base", base)
+            first = call(self.root, "search", *args)
+            self.assertEqual(first["result"]["terms"], ["école"])
+            self.assertTrue(first["truncated"])
+            self.assertEqual(first["result"]["next_offset"], 2)
+            last = call(self.root, "search", *args, "--offset", "2")
+            self.assertTrue(last["truncated"])
+            self.assertEqual(last["result"]["remaining"], 0)
+            self.assertIsNone(last["result"]["next_offset"])
+            hits = first["result"]["hits"] + last["result"]["hits"]
+            full = call(self.root, "search", "--query", term, "--base", base)
+            self.assertFalse(full["truncated"])
+            self.assertEqual(hits, full["result"]["hits"])
+            self.assertEqual([hit["citation"]["start"] for hit in hits], [0, 8, 17])
+            self.assertEqual(len(hits), 3)
+            for hit in hits:
+                c = hit["citation"]
+                self.assertEqual(self.file.read_bytes()[c["start"]:c["end"]], c["text"].encode())

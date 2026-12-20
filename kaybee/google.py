@@ -5,7 +5,7 @@ import json
 import re
 from typing import Callable
 
-from .connectors import Capture, Failure, Page, check_safe, validate
+from .connectors import Capture, Failure, Page, capture_size, check_safe
 from .transport import fetch
 
 
@@ -47,7 +47,8 @@ class _File:
             # Recheck decoded strings, including escaped names of credential fields.
             check_safe(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
             item = self.extract(data, raw)
-            validate(item)
+            # The collector or writer checks visibility after a possible replay.
+            capture_size(item)
             return Page((item,))
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             raise Failure("invalid") from None

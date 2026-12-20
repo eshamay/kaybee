@@ -1,18 +1,18 @@
 """Scoped candidates, provenance and inspection boundaries in disposable stores."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 
 from kaybee import identity, store
 from kaybee.connectors import Capture, Page
 from kaybee.evidence import Invalid
 from kaybee.ingest import ingest
+from tests.museum import workspace
 
 
 class Identity(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory()
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve() / "identity"
         store.initialize(self.root, "Field notes")

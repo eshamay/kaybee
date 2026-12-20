@@ -2,13 +2,13 @@
 
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 
 from kaybee import store
 from kaybee.connectors import Failure, collect
 from kaybee.ingest import ingest
 from kaybee.slack import Slack
+from tests.museum import workspace
 from tests.test_connectors import exercise
 
 
@@ -139,7 +139,7 @@ class Conversation(unittest.TestCase):
             collect(thread, None, {thread.ref(ROOT), thread.ref(REPLY)})
 
     def test_interrupted_request_then_retry(self):
-        with TemporaryDirectory() as tmp:
+        with workspace() as tmp:
             root = Path(tmp).resolve() / "kb"
             store.initialize(root, "Conversation")
             with store.connection(root) as db:

@@ -69,25 +69,29 @@ class ReceiptIntegrity(unittest.TestCase):
                     integrity.rebuild(db, self.base)
 
     def trigger(self, statement):
-        with store.connection(self.root, write=True) as db:
-            db.execute(f"CREATE TRIGGER damage AFTER INSERT ON index_state "
+        receive = store.receive
+
+        def inject(db, *args, **kwargs):
+            db.execute(f"CREATE TEMP TRIGGER damage AFTER INSERT ON main.index_state "
                        f"BEGIN {statement}; END")
+            return receive(db, *args, **kwargs)
+
+        return patch.object(store, "receive", inject)
 
     def test_failed_seal_rolls_back(self):
-        self.trigger("SELECT RAISE(ABORT, 'failed seal')")
-        self.reject("failed seal", error=sqlite3.IntegrityError)
+        with self.trigger("SELECT RAISE(ABORT, 'failed seal')"):
+            self.reject("failed seal", error=sqlite3.IntegrityError)
         self.assertEqual(self.status()["snapshot"], self.base)
 
     def test_state_write_side_effects_are_visible(self):
         for statement in ("UPDATE index_state SET fingerprint='bad'",
                           "UPDATE passages SET heading='changed'"):
             with self.subTest(statement=statement):
-                self.trigger(statement)
-                reply = self.receive(statement)
+                with self.trigger(statement):
+                    reply = self.receive(statement)
                 self.assertFalse(reply["coverage"]["index_healthy"])
                 self.assertEqual(reply["coverage"], self.status()["coverage"])
                 self.assertEqual(reply["warnings"], self.status()["warnings"])
                 self.base = reply["snapshot"]
                 with store.connection(self.root, write=True) as db:
-                    db.execute("DROP TRIGGER damage")
                     integrity.rebuild(db, self.base)

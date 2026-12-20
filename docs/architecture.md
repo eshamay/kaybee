@@ -2,7 +2,7 @@
 
 **Author:** Codex<br>
 **Created:** 2026-12-17<br>
-**As of:** 2026-12-17<br>
+**As of:** 2026-12-18<br>
 **Audience:** Developers, Contributors
 
 Kaybee stores a copy of each accepted source in a local SQLite database. Search helps a reader choose a passage. Verification checks the chosen text against that copy, even when the original input path has disappeared.
@@ -35,7 +35,9 @@ Origin groups record declared provenance. A reader still assesses whether the so
 
 ## Receipt and retrieval
 
-The reader checks the input file and decodes UTF-8 before starting the write. The store uses an immediate SQLite transaction for receipt and rebuild. It checks the requested KB identity, validates existing records and recognizes an identical committed retry before checking the snapshot for a fresh receipt. A retry must match the bytes, origin, source selection, derivation and submitted interval. The source, passages, FTS5 rows, integrity checks and random snapshot token commit together. A failed transaction rolls back. Each read uses one SQLite snapshot.
+The reader checks the local input size and reads stable bytes before starting the write. It recognizes exact legacy retries before applying current text admission rules. The store uses an immediate SQLite transaction for receipt and rebuild. It checks the requested KB identity, validates existing records and recognizes an identical committed retry before checking the snapshot for a fresh receipt. A retry must match the bytes, origin, source selection, derivation and submitted interval. The source, passages, FTS5 rows, integrity checks and random snapshot token commit together. A failed transaction rolls back. Each read uses one SQLite snapshot.
+
+SQLite serializes writers with `BEGIN IMMEDIATE` in rollback mode. The writer starts with a 6,500 ms busy timeout and deducts the elapsed admission time for subsequent lock attempts. The timeout applies per SQLite call. It cannot bound total command time or guarantee queue order. The response records elapsed begin and commit milliseconds, including SQLite work. On uncertain delivery, look up the original key first. Retry only the same request with its original base.
 
 ## Time and revision selection
 
@@ -55,11 +57,15 @@ The durable inventory hashes the collection identity, purpose and ordered receip
 
 The index records its format, snapshot generation, passage count and a digest over passage mappings, text and FTS5 token positions. A mismatch disables search and new receipts. Direct reads can still check a source and warn about degraded coverage. Rebuild recreates the derived tables in receipt order in a single transaction and compares the durable inventory before commit.
 
+The reader compares direct receipt, revision, action and capture lookups with table scans in the same transaction. Each capture operation must have every ordinal from zero in order. Action payloads determine which reverse dependencies must be reachable.
+
+The reader also seeks each indexed term and compares its positions and matching passage IDs with the ordered posting list. When sealing a write, validating a full copy or searching, it regenerates passages from the audited originals and checks the posting digest against a separate in-memory FTS5 index. For a search it ranks the whole collection there, filters the results by eligible revision and checks the live page and its lookahead. This adds work per distinct term and memory proportional to the searchable collection. The two indexes share SQLite's tokenizer and ranking implementation.
+
 These checks assume a trusted local filesystem. An actor able to rewrite the database could also rewrite its checksums. Requests scan the receipt metadata and index, so even a short result list can require work proportional to the collection.
 
 ## Recovery
 
-Online backup copies a pinned read transaction through SQLite. Kaybee reopens the copy and checks the schema, identity, snapshot, cutoff, inventory and source hashes before publishing it with a manifest. Restore verifies the supplied backup file digest and manifest, checks the copy and assigns a fresh active token. It reopens the result to compare the receipt inventory. The backup file hash and restored file hash can differ because the token changes.
+The CLI checks hard-link support and copies a pinned read transaction through SQLite. It captures the source response fields and releases the read lock before the independent destination audit. Kaybee reopens the copy and checks the schema, identity, snapshot, cutoff, inventory and source hashes before publishing it with a manifest. Restore verifies the supplied backup file digest and manifest, checks the copy and assigns a fresh active token. It reopens the result to compare the receipt inventory. The backup file hash and restored file hash can differ because the token changes.
 
 Each operation uses a fresh directory and publishes the verified database by creating a hard link inside that directory. The filesystem must support hard links. A failed operation can leave an incomplete directory. Neither operation switches the active path. The original inputs and unrelated owner files stay outside the backup.
 
@@ -69,11 +75,29 @@ A passage request checks the complete stored digest and accepts a nonempty range
 
 The verifier reads the revision again and reconstructs the expected citation from the stored data. A different range, quotation or digest can invalidate the citation. A correct quotation can still be irrelevant, outdated or missing a condition. The reader must check those issues before relying on the claim.
 
+## Compatibility
+
+| Component | Supported here | Check |
+|---|---|---|
+| Runtime | Python 3.11 or newer with SQLite FTS5 and fts5vocab | The isolated launcher probes both modules before opening a store. |
+| Reader | 4.1 | `--version` |
+| Durable schema | 4 | `status` or the [reader map](../README.md#choose-a-reader) |
+| Search index | 1 | `validate` returns the index format and generation. |
+| JSON envelope | 1 | The top-level `version` is independent of the reader and schema. |
+| Connector contract | 1 | Each capture identifies its own extractor. |
+
+A missing module requires a compatible runtime. A stale snapshot requires fresh review. A capacity refusal requires a smaller request or a larger permitted byte budget. Keep damaged files intact. The CLI has no migration or edition commands. See `--help` for available operations.
+
 ## Code map
 
 | Module | Responsibility |
 |---|---|
+| [Preview launcher](../kaybee/launcher.py) | Check the runtime and a selected collection, then bound a compact read response. |
 | [CLI](../kaybee/__main__.py) | Parse requests and produce versioned JSON responses. |
+| [Machine interface](../kaybee/protocol.py) | Validate protocol arguments and frame bounded replies. |
+| [Candidates](../kaybee/candidates.py) | Find exact origin and digest matches and preserve separate ranked revisions. |
+| [Validation](../kaybee/validation.py) | Check field limits, digests and UTF-8 span boundaries without database access. |
+| [Journal](../kaybee/journal.py) | Reproduce action digests and verify dependency rows. |
 | [Evidence](../kaybee/evidence.py) | Read files, split text safely and construct byte ranges. |
 | [Store](../kaybee/store.py) | Manage SQLite, receipt keys, search and citation checks. |
 | [History](../kaybee/history.py) | Select revisions and evaluate time intervals. |
@@ -84,6 +108,11 @@ The verifier reads the revision again and reconstructs the expected citation fro
 | [Integrity](../kaybee/integrity.py) | Audit durable records and rebuild search. |
 | [Recovery](../kaybee/recovery.py) | Copy, verify and restore a selected snapshot. |
 | [Revision tests](../tests/test_revisions.py) | Check correction history, ambiguous dates and retries. |
+| [Captures](../kaybee/captures.py) and [connector contracts](../kaybee/connectors.py) | Preserve original bytes, extraction metadata and locators. |
+| [Ingestion](../kaybee/ingest.py) and [transport](../kaybee/transport.py) | Commit batches and constrain provider requests. |
+| [Slack](../kaybee/slack.py) and [web](../kaybee/web.py) | Read message threads and static pages. |
+| [Google](../kaybee/google.py) and [Drive](../kaybee/drive.py) | Extract native documents and sheets and enumerate selected files. |
+| [PDF](../kaybee/pdf.py) | Keep binary input alongside page text and omissions. |
 | [Recovery tests](../tests/test_recovery.py) | Observe failed writes, corruption and restored copies. |
 | [Museum example](../tests/museum.py) | Reopen evidence in fresh processes and check original bytes. |
 | [Regression suite](../tests/test_milestone1.py) | Exercise invalid input, retries, transaction rollback and citation failures. |

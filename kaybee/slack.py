@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from .connectors import MAX_BYTES, MAX_PAGES, MAX_REFS, Capture, Failure, Page, check_safe
+from .connectors import MAX_BYTES, MAX_CURSOR, MAX_PAGES, MAX_REFS, Capture, Failure, Page, check_safe
 from .transport import fetch
 
 _TS = re.compile(r"[0-9]{1,18}\.[0-9]{6}")
@@ -54,17 +54,17 @@ def _message_slices(text, count):
 
 def _error(code):
     if code in ("token_expired", "token_revoked", "invalid_auth", "account_inactive"):
-        return "expired"
+        return Failure("expired")
     if code in ("not_in_channel", "missing_scope", "not_authed", "access_denied",
                 "no_permission", "restricted_action"):
-        return "denied"
+        return Failure("denied")
     if code in ("channel_not_found", "thread_not_found", "message_not_found"):
-        return "incomplete"
+        return Failure("incomplete")
     if code in ("ratelimited", "rate_limited"):
-        return "rate_limited"
+        return Failure("rate_limited")
     if code == "invalid_cursor":
-        return "invalid_cursor"
-    return "retry"
+        return Failure("invalid_cursor")
+    return Failure("retry", detail="provider")
 
 
 @dataclass(frozen=True)
@@ -180,7 +180,7 @@ class Slack:
         if type(data) is not dict or type(data.get("ok")) is not bool:
             raise Failure("invalid")
         if not data["ok"]:
-            raise Failure(_error(data.get("error")))
+            raise _error(data.get("error"))
         if (data.get("team_id", self.workspace) != self.workspace
                 or data.get("channel", self.channel) != self.channel):
             raise Failure("denied")
@@ -190,7 +190,9 @@ class Slack:
                 or any(type(message) is not dict for message in messages)):
             raise Failure("invalid")
         cursor = meta.get("next_cursor", "")
-        if type(cursor) is not str or len(cursor) > 8192:
+        if type(cursor) is str and len(cursor) > MAX_CURSOR:
+            raise Failure("invalid_cursor", detail="cursor_capacity")
+        if type(cursor) is not str:
             raise Failure("invalid_cursor")
         if data.get("has_more") and not cursor:
             raise Failure("incomplete")

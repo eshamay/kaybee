@@ -4,12 +4,11 @@ from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
 from kaybee import actions, store
-from tests.museum import call
+from tests.museum import call, workspace
 from tests.test_revisions import START, NOON, END
 
 DATA = Path(__file__).with_suffix(".json").read_bytes()
@@ -134,7 +133,9 @@ def build(root, assisted, branch="base"):
 
 
 def probe(root, receipts, assisted, question, rewrite, cutoff):
-    options = ["--history", "--as-of", cutoff]
+    with store.connection(root) as db:
+        base = store.metadata(db)["snapshot"]
+    options = ["--history", "--as-of", cutoff, "--base", base]
     if assisted:
         responses = [call(root, "investigate", "--scope", "visit", "--query", question,
                           "--rewrite", rewrite, *options)]
@@ -152,6 +153,7 @@ def probe(root, receipts, assisted, question, rewrite, cutoff):
     extra = [row["citation"] for row in references.values() if "citation" in row]
     if citations:
         with store.connection(root) as db:
+            store.check_base(db, base)
             check = store.verify(db, {"claims": [{"claim": question,
                                                   "evidence": [*citations.values(), *extra]}]})
             assert check["verified_citations"] == len(citations) + len(extra)
@@ -159,7 +161,7 @@ def probe(root, receipts, assisted, question, rewrite, cutoff):
 
 
 def compare():
-    with TemporaryDirectory() as folder:
+    with workspace() as folder:
         for assisted in (False, True):
             root = Path(folder).resolve() / ("assisted" if assisted else "passages")
             receipts, count, elapsed = build(root, assisted)

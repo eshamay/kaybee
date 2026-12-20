@@ -5,19 +5,18 @@ from dataclasses import replace
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 
 from kaybee import recovery, store
 from kaybee.connectors import Capture, Failure, Page, collect
 from kaybee.evidence import Invalid
 from kaybee.ingest import ingest, lookup
-from tests.museum import call
+from tests.museum import call, workspace
 
 
 def exercise(test, provider, changed_provider, ref, allowed, query, *, status="complete"):
     """Exercise one item and its correction with a query common to both versions."""
-    with TemporaryDirectory() as tmp:
+    with workspace() as tmp:
         folder = Path(tmp).resolve()
         root, backup, restored = (folder / name for name in ("kb", "backup", "restored"))
         store.initialize(root, "Offline revision checks")
@@ -129,7 +128,7 @@ class Paged:
 
 class Contract(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory()
+        tmp = workspace()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve() / "test"
         store.initialize(self.root, "Offline listing")

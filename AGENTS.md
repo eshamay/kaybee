@@ -2,7 +2,7 @@
 
 **Author:** Codex<br>
 **Created:** 2026-12-17<br>
-**As of:** 2026-12-17<br>
+**As of:** 2026-12-18<br>
 **Audience:** Contributors, Coding agents
 
 Kaybee preserves received text and helps readers verify its use in an answer. Work from this repository root. All examples and tests must run using the files in this checkout and the Python standard library.
@@ -21,7 +21,11 @@ Read the [architecture](docs/architecture.md) and [CLI walkthrough](docs/usage.m
 ```sh
 python3 -B -m unittest discover -s tests -v
 python3 -B tests/museum.py
+python3 -B -m tests.gallery
+python3 -B -m kaybee --help
 git diff --check
 ```
 
 Run the applicable checks from the repository root. Report the commands you ran, failures and any untested behavior. Preserve user changes and obtain authorization before publishing.
+
+Run tests in private temporary directories outside the checkout. Report optional PDF extraction and the Python version separately. Review every changed walkthrough command before updating the pins in [the examples test](tests/test_examples.py). For historical reader checks, see [the compatibility test](tests/test_compatibility.py).
