@@ -13,6 +13,8 @@ See the [versioned CLI](docs/cli-contract.md) for automated local intake and sea
 
 ## Gateway client
 
+Use [one private folder per instance](docs/local-instances.md) for synthetic local workspaces. The owner can reopen a workspace, inspect its identity, reconcile an interrupted request and restore the latest verified local copy.
+
 The [plugin](docs/plugin.md) uses a foreground MCP adapter and the [local owner gateway](docs/local-access.md). Its four skills can request only operations already prepared by the owner. The client contains no storage engine or installer. See the [change notes](docs/release.md) for the switch from the earlier client.
 
 Use disposable synthetic examples only. The tests run a staged client against a separate owner process on the target Mac. No installed host, personal use or durable storage is qualified.
