@@ -89,8 +89,8 @@ def _load(path, expected=None):
 
 
 def _audience(root):
-    return {".kaybee-synthetic": "synthetic", ".kaybee-trial": "trial",
-            ".kaybee-owner": "synthetic"}[root.name]
+    require(root.name in (".kaybee-synthetic", ".kaybee-owner"))
+    return "synthetic"
 
 
 def provision(root, purpose, *, expires, operations, synthetic, clock=time.time_ns,

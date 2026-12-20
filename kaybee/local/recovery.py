@@ -123,7 +123,7 @@ class Vault:
 
     def __init__(self, directory):
         self.directory = Path(directory)
-        require(self.directory.name not in (".kaybee-synthetic", ".kaybee-trial")
+        require(not self.directory.name.startswith(".kaybee-")
                 and not self.directory.name.startswith("recovered-"))
         self.stamp = _directory(self.directory)
 

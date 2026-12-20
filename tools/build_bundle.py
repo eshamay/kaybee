@@ -1,9 +1,8 @@
-"""Build a reproducible trial ZIP from the same allowlist as the local marketplace."""
+"""Build a reproducible gateway ZIP from the same allowlist as the local marketplace."""
 
 from hashlib import sha256
 from io import BytesIO
 import json
-import os
 from pathlib import Path
 import stat
 import sys
@@ -16,14 +15,10 @@ else:
     import build_plugin
 
 
-ARCHIVE = f"kaybee-trial-{build_plugin.VERSION}.zip"
+ARCHIVE = f"kaybee-gateway-{build_plugin.VERSION}.zip"
 EXTRAS = {
-    "QUICKSTART.md": "docs/trial/QUICKSTART.md",
+    "QUICKSTART.md": "docs/plugin.md",
     "RELEASE.md": "docs/release.md",
-    "FEEDBACK.md": "docs/trial/FEEDBACK.md",
-    "samples/ridge.md": "docs/trial/samples/ridge.md",
-    "samples/shuttle.txt": "docs/trial/samples/shuttle.txt",
-    "samples/shuttle-update.txt": "docs/trial/samples/shuttle-update.txt",
 }
 
 
@@ -61,15 +56,7 @@ def archive(entries):
 
 def build(output):
     """Create exactly one new delivery directory. Never replace a candidate."""
-    target = Path(output)
-    root = build_plugin.ROOT
-    build_plugin.require(target.is_absolute() and target == target.resolve()
-                         and target.name and not root.is_relative_to(target))
-    if target.is_relative_to(root):
-        build_plugin.require(target.parent == root / "dist"
-                             and target.name.startswith("kaybee-trial-"))
-    parent = target.parent.stat()
-    build_plugin.require(parent.st_uid == os.getuid() and stat.S_IMODE(parent.st_mode) == 0o700)
+    target = build_plugin.destination(output)
     entries = files()
     data = archive(entries)
     digest = sha256(data).hexdigest()
@@ -85,5 +72,5 @@ if __name__ == "__main__":
     try:
         build_plugin.require(len(sys.argv) == 2)
         print(json.dumps(build(sys.argv[1]), sort_keys=True))
-    except (OSError, ValueError, RuntimeError) as exc:
-        sys.exit(f"Cannot build trial. Keep any partial output separate. {exc}")
+    except (OSError, ValueError, RuntimeError):
+        sys.exit("Cannot build bundle. Keep any partial output separate.")

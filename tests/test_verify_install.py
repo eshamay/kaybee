@@ -8,7 +8,6 @@ from pathlib import Path
 import shutil
 import stat
 import unittest
-from unittest.mock import patch
 
 from tests.museum import workspace
 from tools import build_gateway
@@ -25,12 +24,17 @@ def inventory(root):
     return sha256(encoded).hexdigest()
 
 
-def fixture(root: Path, version="0.3.0"):
+def fixture(root: Path, version="0.4.0"):
     """Synthetic review pins and a distinct cache copy under a fresh private root."""
     root.mkdir(mode=0o700)
     stage = root / "stage"
-    with patch.dict(build_gateway.MANIFEST, version=version):
-        build_gateway.build(stage)
+    build_gateway.build(stage)
+    if version != build_gateway.VERSION:
+        # Emulate a future release only in the synthetic deployment.
+        manifest = stage / "plugins/kaybee/plugin.json"
+        meta = json.loads(manifest.read_bytes())
+        meta["version"] = version
+        manifest.write_text(json.dumps(meta))
     package = inventory(stage)
     cache = root / "cache"
     shutil.copytree(stage / "plugins/kaybee", cache / version)
@@ -56,14 +60,14 @@ class DeploymentChecks(unittest.TestCase):
         self.parent = Path(temp.name)
         self.root = self.parent / "review copy"
         self.review = fixture(self.root)
-        self.client = self.root / "cache/0.3.0/channel.py"
+        self.client = self.root / "cache/0.4.0/channel.py"
         self.deployment = Deployment(self.review)
 
     def test_staged_set_and_external_pin(self):
         stage = self.root / "stage"
         plugin = stage / "plugins/kaybee"
         catalog = ".agents/plugins/marketplace.json"
-        expected = {catalog, "plugins/kaybee/channel.py", "plugins/kaybee/plugin.json"}
+        expected = {catalog, "plugins/kaybee/adapter.py", "plugins/kaybee/channel.py", "plugins/kaybee/plugin.json"}
         for name in ("create", "add-source", "ask", "draft"):
             skill = f"plugins/kaybee/skills/kaybee-{name}/SKILL.md"
             expected.add(skill)
@@ -102,8 +106,9 @@ class DeploymentChecks(unittest.TestCase):
         self.assertEqual(before, inventory(self.parent))
 
     def test_tamper_before_and_after_enable(self):
-        for name in ("stage/.agents/plugins/marketplace.json", "stage/plugins/kaybee/channel.py",
-                     "cache/0.3.0/channel.py", "cache/0.3.0/skills/kaybee-ask/SKILL.md",
+        for name in ("stage/plugins/kaybee/adapter.py", "cache/0.4.0/adapter.py",
+                     "stage/.agents/plugins/marketplace.json", "stage/plugins/kaybee/channel.py",
+                     "cache/0.4.0/channel.py", "cache/0.4.0/skills/kaybee-ask/SKILL.md",
                      "runtime/python", "runtime/lib/sqlite", "runtime/codex", "selector.json", "policy.json"):
             with self.subTest(name=name):
                 d = Deployment(self.review)
@@ -169,7 +174,7 @@ class DeploymentChecks(unittest.TestCase):
 
     def test_switch_and_explicit_fallback(self):
         d = self.deployment
-        target = fixture(self.parent / "next", "0.3.1")
+        target = fixture(self.parent / "next", "0.4.1")
         self.assertTrue(d.enable(approved=True))
         before = d.generation
         self.assertTrue(d.upgrade(target, **self.checks()))
@@ -190,7 +195,7 @@ class DeploymentChecks(unittest.TestCase):
 
     def test_failed_upgrade_fences_until_rechecked(self):
         d = self.deployment
-        target = fixture(self.parent / "next", "0.3.1")
+        target = fixture(self.parent / "next", "0.4.1")
         self.assertTrue(d.enable(approved=True))
         for name in ("backup", "compatible", "smoke", "approve"):
             self.assertFalse(d.upgrade(target, **{**self.checks(), name: lambda *_: 1}))
@@ -213,7 +218,7 @@ class DeploymentChecks(unittest.TestCase):
 
     def test_modified_candidate_cannot_reach_smoke_or_approval(self):
         d = self.deployment
-        target = fixture(self.parent / "next", "0.3.1")
+        target = fixture(self.parent / "next", "0.4.1")
         self.assertTrue(d.enable(approved=True))
 
         def change_candidate(*_):

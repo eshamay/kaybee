@@ -10,19 +10,16 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = "plugins/kaybee"
-VERSION = "0.2.0"
+VERSION = "0.4.0"
 SKILLS = ("kaybee-create", "kaybee-add-source", "kaybee-ask", "kaybee-draft")
-MODULES = ("__init__", "format", "query", "store", "policy", "gate", "command", "check")
 SOURCES = sorted([
-    "kaybee/__init__.py", "kaybee/evidence.py", "kaybee/validation.py",
-    *(f"kaybee/local/{module}.py" for module in MODULES),
-    f"{PLUGIN}/plugin.json", f"{PLUGIN}/run.py", f"{PLUGIN}/caller.py", f"{PLUGIN}/setup_trial.py",
+    f"{PLUGIN}/plugin.json", f"{PLUGIN}/adapter.py", f"{PLUGIN}/channel.py",
     *(f"{PLUGIN}/skills/{name}/SKILL.md" for name in SKILLS),
 ])
 CATALOG = ".agents/plugins/marketplace.json"
 MARKETPLACE = {
-    "name": "kaybee-local",
-    "interface": {"displayName": "Kaybee Local"},
+    "name": "kaybee-gateway",
+    "interface": {"displayName": "Kaybee Gateway"},
     "plugins": [{
         "name": "kaybee", "source": {"source": "local", "path": "./plugins/kaybee"},
         "category": "Productivity",
@@ -67,10 +64,12 @@ def unique_fields(pairs):
 
 def contents():
     require(source("tools/plugin-files.txt") == ("\n".join(SOURCES) + "\n").encode())
-    files = {}
-    for name in SOURCES:
-        dest = f"{PLUGIN}/core/{name}" if name.startswith("kaybee/") else name
-        files[dest] = source(name)
+    package = ROOT / PLUGIN
+    require(set(os.listdir(package)) == {"adapter.py", "channel.py", "plugin.json", "skills"})
+    require(set(os.listdir(package / "skills")) == set(SKILLS))
+    for name in SKILLS:
+        require(os.listdir(package / "skills" / name) == ["SKILL.md"])
+    files = {name: source(name) for name in SOURCES}
     manifest = json.loads(files[f"{PLUGIN}/plugin.json"], object_pairs_hook=unique_fields)
     require(type(manifest) is dict and set(manifest) == {
         "$schema", "name", "description", "version", "extensions"
@@ -78,10 +77,11 @@ def contents():
     require(manifest["$schema"] == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
             and manifest["name"] == "kaybee" and manifest["version"] == VERSION
             and type(manifest["description"]) is str and manifest["description"].strip()
-            and manifest["extensions"] == {"com.openai": {"interface": {"displayName": "Kaybee"}}})
+            and manifest["extensions"] == {"com.openai": {"interface": {"displayName": "Kaybee Gateway"}}})
     for skill in SKILLS:
         body = files[f"{PLUGIN}/skills/{skill}/SKILL.md"]
         require(body.startswith(f"---\nname: {skill}\ndescription: ".encode()))
+        require(b"channel.request" in body and b"single-use" in body and b"No shell" in body)
     return files
 
 

@@ -1,14 +1,14 @@
 # K1 local evidence format
 
-K1 is the storage layer for [the trial plugin](plugin.md). Use disposable, non-sensitive material only. The earlier command line and readers use their own layouts. K1 assumes one cooperative caller, an unsynced physical directory and a separately retained current selection. Keep your originals. The store and the trial plugin provide no automatic recovery, migration, isolation or power-loss assurance. The [synthetic recovery exercise](local-recovery.md) uses a separate owner API and plaintext disposable copies. It is outside the trial package.
+K1 is the storage layer behind the [owner gateway](local-access.md). The general command line uses its own layouts. Keep all examples synthetic, local and disposable. The gateway uses [plaintext recovery copies](local-recovery.md). Keep originals elsewhere.
 
-## Trial profiles
+## Owner profiles
 
-The operator creates a fresh collection in a dedicated physical home with owner-only permissions (0700). The trial and fixed Exhibit use distinct directories, `.kaybee-trial` and `.kaybee-synthetic`. Access expires 24 hours after setup. Expiration leaves files intact. This release expects a fresh profile. Keep any old profile with the version that created it.
+The gateway uses a fresh physical `.kaybee-owner` profile with owner-only permissions (0700). Access expires within 24 hours of setup. Expiration leaves files intact. The separate `.kaybee-synthetic` controller is for local regression tests. Preserve old profiles with the version that created them.
 
-Select one stable UTF-8 `.txt`, `.md` or `.markdown` file and an explicit source label. Use a physical path without links or parent traversal. The label identifies the source and its origin. Kaybee reads exact bytes, including line endings, at selection and gives the caller an opaque handle. The handle refers to that selection even if the file changes later. Keep it for receipt lookup. An unchanged observation must match both the current content and the representation. Each observation counts toward the limits below.
+Select one stable UTF-8 `.txt`, `.md` or `.markdown` file and an explicit source label. Use a physical path without links or parent traversal. The label identifies the source and its origin. Kaybee reads exact bytes, including line endings, at selection and gives the owner a one-use ticket and a separate receipt key. The selection stays bound to those bytes even if the file changes later. Keep the key for a separately authorized lookup. An unchanged observation must match both the current content and the representation. Each observation counts toward the limits below.
 
-Use the exact same label for a full replacement. The controller records a correction hold before opening the file. An invalid replacement leaves the old revision intact and blocks current claims. For a known source, select a valid changed replacement with that label and submit its new handle. Check status and search again before relying on the result. A correction with an unknown label leaves an unresolved hold. Preserve the old collection and start a fresh disposable profile in that case. Never edit internal files to remove a hold.
+Use the exact same label for a full replacement. The controller records a correction hold before opening the file. An invalid replacement leaves the old revision intact and blocks current claims. For a known source, select a valid changed replacement with that label and offer its new ticket. Check status and search again before relying on the result. A correction with an unknown label leaves an unresolved hold. Preserve the old collection and start a fresh disposable profile in that case. Never edit internal files to remove a hold.
 
 The exact SQLite source ID is pinned in store.SQLITE_SOURCE. Other runtime versions refuse operations. See tests/test_local_store.py for a synthetic call sequence.
 

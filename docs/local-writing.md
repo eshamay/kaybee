@@ -2,11 +2,9 @@
 
 Use this [K1](local-format.md) interface only with disposable, non-sensitive material. The checker reads the collection and returns the text and its support separately. It never sends a message, saves an edition, changes a source or marks evidence reviewed. Detached copies and later edits have no tracked status.
 
-## Trial previews
+## Owner previews
 
-For your own selected files, the plugin can preview two versions together. `preview-draft` takes the current `pin`, complete `citations` from passage requests, a full `draft`, a `short` edit with fewer UTF-8 bytes and a nonempty list of `caveats`. Each caveat is a distinct, literal phrase with at least one word or number. Preserve the exact phrase in both versions. For example, “No pets.” must remain in “Monday. No pets.” if it qualified the original announcement.
-
-Kaybee reopens each distinct passage at that pin, rejects stale or superseded evidence and checks the supplied phrases. The result includes both texts, the checked citation set, the snapshot and a digest of the preview. It leaves `reader_reviewed`, `meaning_checked` and `delivery_checked` false. A phrase can survive even when an edit reverses its meaning. Inspect each claim and check for omitted restrictions. Resubmit both versions with fresh support after an edit or change of pin. The reviewed packet procedure below applies separately.
+An owner can use `check.preview_draft` locally to compare a draft and a shorter edit with the same citations and literal caveats. A phrase can survive even when an edit reverses its meaning. Review the packet and wording in the [owner viewer](local-access.md#temporary-writing) for each copy. The client has no preview, approval or delivery operation.
 
 ## Read before writing
 

@@ -11,10 +11,9 @@ from urllib.parse import unquote
 from .format import require
 
 WRITES = frozenset(("create", "add", "observe", "correct"))
-READS = frozenset(("receipt", "status", "search", "passage", "check-citations", "check-draft",
-                   "preview-draft"))
+READS = frozenset(("receipt", "status", "search", "passage", "check-citations", "check-draft"))
 OPERATIONS = WRITES | READS
-PACKAGE = "0.2.0"
+PACKAGE = "0.4.0"
 MAX_INPUT = 256 * 1024
 MAX_OUTPUT = 4 * 1024 * 1024
 
@@ -45,7 +44,7 @@ def parse(data):
 def access(purpose, expires, operations, *, audience="synthetic"):
     require(type(expires) is int and type(operations) is frozenset
             and operations and operations <= OPERATIONS)
-    require(audience in ("synthetic", "trial"))
+    require(audience == "synthetic")
     return dict(purpose=purpose, audience=audience, peer=os.getuid(), epoch=1,
                 expires=expires, operations=sorted(operations), frozen=False,
                 policy="1", package=PACKAGE)
@@ -53,7 +52,7 @@ def access(purpose, expires, operations, *, audience="synthetic"):
 
 def authorize(policy, purpose, operation, now, floor):
     require(type(now) is int and 0 < floor <= now < policy["expires"])
-    require(policy["peer"] == os.getuid() and policy["audience"] in ("synthetic", "trial")
+    require(policy["peer"] == os.getuid() and policy["audience"] == "synthetic"
             and policy["purpose"] == purpose and policy["policy"] == "1"
             and policy["package"] == PACKAGE and not policy["frozen"]
             and operation in policy["operations"] and operation in OPERATIONS)

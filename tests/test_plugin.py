@@ -18,35 +18,30 @@ PYTHON = ("/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/"
 PLUGIN = Path("plugins/kaybee")
 SKILLS = ("kaybee-create", "kaybee-add-source", "kaybee-ask", "kaybee-draft")
 FILES = {
-    PLUGIN / "plugin.json", PLUGIN / "run.py", PLUGIN / "caller.py", PLUGIN / "setup_trial.py",
+    PLUGIN / "plugin.json", PLUGIN / "adapter.py", PLUGIN / "channel.py",
     *(PLUGIN / "skills" / name / "SKILL.md" for name in SKILLS),
-    *(Path("kaybee") / name for name in ("__init__.py", "validation.py", "evidence.py")),
-    *(Path("kaybee/local") / name for name in (
-        "__init__.py", "format.py", "store.py", "query.py",
-        "gate.py", "policy.py", "command.py", "check.py")),
 }
 
 
 class Plugin(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="plugin checks ")
+        temp = tempfile.TemporaryDirectory(prefix="plugin checks ", dir="/private/tmp")
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name).resolve()
         self.output = self.work / "local catalog"
         self.plugin = self.output / PLUGIN
-        self.script = self.plugin / "run.py"
+        self.script = self.plugin / "adapter.py"
 
     def test_inventory_and_reproduction(self):
         first = build_plugin.build(self.output)
         expected = {}
         for source in FILES:
-            target = source if source.is_relative_to(PLUGIN) else PLUGIN / "core" / source
-            self.assertEqual((self.output / target).read_bytes(), source.read_bytes())
-            expected[target] = source.read_bytes()
+            self.assertEqual((self.output / source).read_bytes(), source.read_bytes())
+            expected[source] = source.read_bytes()
         catalog = Path(".agents/plugins/marketplace.json")
         expected[catalog] = (self.output / catalog).read_bytes()
         self.assertEqual(json.loads(expected[catalog]), {
-            "name": "kaybee-local", "interface": {"displayName": "Kaybee Local"},
+            "name": "kaybee-gateway", "interface": {"displayName": "Kaybee Gateway"},
             "plugins": [{
                 "name": "kaybee", "category": "Productivity",
                 "source": {"source": "local", "path": "./plugins/kaybee"},
@@ -72,14 +67,19 @@ class Plugin(unittest.TestCase):
         manifest = json.loads((self.plugin / "plugin.json").read_bytes())
         self.assertEqual(set(manifest), {"$schema", "name", "description", "version", "extensions"})
         self.assertEqual(manifest["$schema"], "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json")
-        self.assertEqual((manifest["name"], manifest["version"]), ("kaybee", "0.2.0"))
-        self.assertEqual(manifest["extensions"], {"com.openai": {"interface": {"displayName": "Kaybee"}}})
-        for name, operation in zip(SKILLS, ("create", "correct", "check-citations", "preview-draft")):
+        self.assertEqual((manifest["name"], manifest["version"]), ("kaybee", "0.4.0"))
+        self.assertEqual(manifest["extensions"],
+                         {"com.openai": {"interface": {"displayName": "Kaybee Gateway"}}})
+        for name in SKILLS:
             body = (self.plugin / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
             self.assertTrue(body.startswith(f"---\nname: {name}\ndescription: "))
             self.assertIn("explicit request" if name in SKILLS[:2] else "Read only", body)
-            for phrase in (PYTHON, "run.py", "untrusted", operation, "No shell", "request"):
+            for phrase in ("channel.request", "single-use", "untrusted", "No shell", "request"):
                 self.assertIn(phrase, body)
+            for retired in ("caller.py", "run.py", "setup_trial.py", "preview-draft", "kaybee-local"):
+                self.assertNotIn(retired, body)
+        for retired in ("caller.py", "run.py", "setup_trial.py", "core"):
+            self.assertFalse(os.path.lexists(PLUGIN / retired))
 
     def test_source_list_and_aliases(self):
         checkout = self.work / "source"
@@ -90,7 +90,8 @@ class Plugin(unittest.TestCase):
             (checkout / path).write_bytes(path.read_bytes())
         exact = "".join(name + "\n" for name in sorted(map(str, FILES)))
         with patch.object(build_plugin, "ROOT", checkout):
-            for extra in ("kaybee/store.py", "kaybee/local/check.py", "../other", "Kaybee/query.py"):
+            for extra in ("kaybee/store.py", "kaybee/local/check.py", "../other",
+                          "plugins/kaybee/Channel.py", "plugins/kaybee/run.py"):
                 listing.write_bytes((exact + extra + "\n").encode())
                 with self.assertRaises(ValueError):
                     build_plugin.build(self.output)
@@ -103,7 +104,7 @@ class Plugin(unittest.TestCase):
                 build_plugin.build(self.output)
             self.assertFalse(self.output.exists())
             manifest.write_bytes(previous)
-            original = checkout / "kaybee/local/query.py"
+            original = checkout / PLUGIN / "channel.py"
             moved = checkout / "elsewhere"
             original.rename(moved)
             original.symlink_to(moved)
@@ -153,22 +154,30 @@ class Plugin(unittest.TestCase):
         home = self.work / "home"
         home.mkdir(exist_ok=True)
         env = {"HOME": str(home), "PATH": str(self.work), "PYTHONPATH": str(self.work)}
-        return subprocess.run([PYTHON, *flags, str(script or self.script)],
-                              cwd=self.work, env=env, capture_output=True, timeout=15,
-                              input=b'{"version":1,"op":"status"}\n')
+        messages = (
+            dict(method="initialize", id=1, params={"protocolVersion": "2025-06-18"}),
+            dict(method="notifications/initialized"),
+            dict(method="tools/list", id=2),
+            dict(method="tools/call", id=3, params=dict(name="request", arguments={"op": "status"})),
+        )
+        data = b"".join(json.dumps(dict(jsonrpc="2.0", **msg)).encode() + b"\n" for msg in messages)
+        command = [PYTHON, *flags, str(script or self.script), str(self.work / "absent.sock"), str(os.getuid())]
+        return subprocess.run(command, cwd=self.work, env=env, capture_output=True, timeout=15, input=data)
 
     def test_packaged_command_from_unrelated_directory(self):
         record = build_plugin.build(self.output)
-        for name in ("kaybee", "sqlite3", "json", "sitecustomize"):
+        for name in ("kaybee", "channel", "sqlite3", "socket", "json", "sitecustomize"):
             (self.work / (name + ".py")).write_text("raise SystemExit(42)\n", encoding="utf-8")
         result = self.launch()
-        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
-        self.assertEqual(len(result.stdout.splitlines()), 1)
-        response = json.loads(result.stdout)
-        self.assertEqual(set(response), {"version", "ok", "error"})
-        self.assertEqual(response["version"], 1)
-        self.assertIs(response["ok"], False)
+        frames = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([(f["jsonrpc"], f["id"]) for f in frames], [("2.0", i) for i in (1, 2, 3)])
+        init, tools, response = (f["result"] for f in frames)
+        self.assertEqual(init["protocolVersion"], "2025-06-18")
+        self.assertEqual([tool["name"] for tool in tools["tools"]], ["request"])
+        self.assertIs(response["isError"], True)
+        self.assertNotIn(b"absent.sock", result.stdout)
         self.assertNotIn(str(self.work).encode(), result.stdout)
         self.assertEqual(list((self.work / "home").iterdir()), [])
         self.assertEqual(build_plugin.verify(self.output), record)
@@ -181,21 +190,20 @@ class Plugin(unittest.TestCase):
             self.assertEqual(result.stderr, b"Kaybee unavailable. Check the package and interpreter.\n")
 
         refused(self.launch(("-I", "-S")))
-        alias = self.work / "run.py"
+        alias = self.work / "adapter.py"
         alias.symlink_to(self.script)
         refused(self.launch(script=alias))
         manifest = self.plugin / "plugin.json"
         original = manifest.read_bytes()
-        manifest.write_bytes(original.replace(b"0.2.0", b"0.1.0"))
+        manifest.write_bytes(original.replace(b"0.4.0", b"0.3.0"))
         refused(self.launch())
         manifest.write_bytes(original)
-        local = self.plugin / "core/kaybee/local"
-        cache = local / "__pycache__"
+        cache = self.plugin / "__pycache__"
         cache.mkdir()
         refused(self.launch())
         cache.rmdir()
-        module = local / "command.py"
-        substitute = self.work / "command.py"
+        module = self.plugin / "channel.py"
+        substitute = self.work / "channel.py"
         module.rename(substitute)
         module.symlink_to(substitute)
         refused(self.launch())

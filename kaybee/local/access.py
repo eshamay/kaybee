@@ -166,12 +166,11 @@ class Gateway:
             require(selected in selected.parent.iterdir())
             info = selected.lstat()
             gate._private(info)
-            fields = dict(command._trial_fields(session, source, selected))
+            fields = command._selected_fields(session, source, selected)
             after = selected.lstat()
             require(gate._private(after) == gate._identity(info)
                     and after.st_ctime_ns == info.st_ctime_ns)
-            fields["scope"] = "local"
-            selection = tuple(fields.items())
+            selection = fields
             return selection
 
         with self._preparing(op, expires) as session:
@@ -194,12 +193,41 @@ class Gateway:
 
     def serve(self, sock):
         """Own and close one accepted socket. Never send a second frame."""
+        return self._serve(sock, None)
+
+    def offer(self, sock, handle):
+        """Offer exactly one owner-selected ticket on this accepted connection.
+
+        The client can accept the named operation or close. Only a fresh
+        connection challenge crosses the wire. Cancel an unaccepted offer.
+        """
+        try:
+            require(type(handle) is str and re.fullmatch("[0-9a-f]{64}", handle))
+            return self._serve(sock, handle)
+        finally:
+            sock.close()
+            if type(handle) is str:
+                self.cancel(handle)
+
+    def _serve(self, sock, offered):
         started = False
         with sock:
             try:
                 peer = _peer(sock)
                 require(peer[0] == self.peer_uid)
-                handle = _receive(sock)
+                if offered is None:
+                    handle = _receive(sock)
+                else:
+                    with self._lock:
+                        self._connected()
+                        pending = self._tickets[offered]
+                        require(pending.peer == peer[0] and self.clock() < pending.expires)
+                        op = command._request(pending.request)["op"]
+                    challenge = secrets.token_hex(32)
+                    sock.settimeout(5)
+                    sock.sendall(op.encode("ascii").ljust(16) + challenge.encode("ascii"))
+                    require(_receive(sock) == challenge and _peer(sock) == peer)
+                    handle = offered
                 sock.settimeout(5)
                 with self._lock:
                     ticket = self._tickets.pop(handle)
@@ -236,6 +264,13 @@ class Gateway:
                             result = command._read(session, req, None)
                             permissions = (op,)
                         boundary.close()
+                        if offered is not None and "handle" in req:
+                            # Receipt lookup is a separate owner decision. Keep
+                            # the lookup key out of the host and its transcripts.
+                            result = result.copy()
+                            if "receipt" in result:
+                                result["receipt"] = result["receipt"].copy()
+                            result.get("receipt", result).pop("key")
                         remaining = memoryview(command._frame(result))
                         # Never wait for a slow reader with an old authorization.
                         # On a partial send, recheck before releasing more bytes.

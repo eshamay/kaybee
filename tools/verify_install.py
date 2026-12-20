@@ -24,7 +24,7 @@ class Review:
 
 
 _CLIENT = {
-    "channel.py", "plugin.json",
+    "adapter.py", "channel.py", "plugin.json",
     *(f"skills/kaybee-{skill}/SKILL.md" for skill in ("create", "add-source", "ask", "draft")),
 }
 _PROGRAMS = {"runtime/python", "runtime/codex"}

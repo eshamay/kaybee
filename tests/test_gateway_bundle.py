@@ -11,46 +11,43 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from tests.test_plugin import FILES, PLUGIN
-from tools import build_plugin, build_trial
+from tests.test_plugin import FILES
+from tools import build_plugin, build_bundle
 
 
-ARCHIVE = "kaybee-trial-0.2.0.zip"
-EXAMPLES = ("ridge.md", "shuttle.txt", "shuttle-update.txt")
+ARCHIVE = "kaybee-gateway-0.4.0.zip"
 
 
-class TrialBundle(unittest.TestCase):
+class GatewayBundle(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(prefix="Trial bundle ")
+        directory = tempfile.TemporaryDirectory(prefix="Gateway bundle ")
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
-        self.target = self.home / "Trial delivery"
+        self.target = self.home / "Gateway delivery"
 
     def test_archive_in_isolated_process(self):
-        command = [sys.executable, "-I", "-S", "-B", "tools/build_trial.py", str(self.target)]
+        command = [sys.executable, "-I", "-S", "-B", "tools/build_bundle.py", str(self.target)]
         result = subprocess.run(command, capture_output=True, check=True, timeout=20)
         self.assertEqual(result.stderr, b"")
         record = json.loads(result.stdout)
         self.assertEqual({p.name for p in self.target.iterdir()},
                          {ARCHIVE, ARCHIVE + ".sha256", "QUICKSTART.md"})
+        self.assertEqual(stat.S_IMODE(self.target.stat().st_mode), 0o700)
+        for path in self.target.iterdir():
+            self.assertEqual(path.lstat().st_mode, stat.S_IFREG | 0o600)
+            self.assertEqual(path.lstat().st_nlink, 1)
         archive = self.target / ARCHIVE
         data = archive.read_bytes()
         digest = sha256(data).hexdigest()
         self.assertEqual((self.target / (ARCHIVE + ".sha256")).read_bytes(),
                          f"{digest}  {ARCHIVE}\n".encode())
         expected = {
-            "QUICKSTART.md": Path("docs/trial/QUICKSTART.md").read_bytes(),
+            "QUICKSTART.md": Path("docs/plugin.md").read_bytes(),
             "RELEASE.md": Path("docs/release.md").read_bytes(),
-            "FEEDBACK.md": Path("docs/trial/FEEDBACK.md").read_bytes(),
             "marketplace/.agents/plugins/marketplace.json": build_plugin.catalog(),
         }
-        for sample in EXAMPLES:
-            name = "samples/" + sample
-            expected[name] = (Path("docs/trial") / name).read_bytes()
-            self.assertIn(name.encode(), expected["QUICKSTART.md"])
         for source in FILES:
-            target = source if PLUGIN in source.parents else PLUGIN / "core" / source
-            expected["marketplace/" + target.as_posix()] = source.read_bytes()
+            expected["marketplace/" + source.as_posix()] = source.read_bytes()
         self.assertEqual((self.target / "QUICKSTART.md").read_bytes(), expected["QUICKSTART.md"])
         self.assertEqual(record, {"archive": ARCHIVE, "sha256": digest, "bytes": len(data),
                                   "files": len(expected)})
@@ -68,17 +65,17 @@ class TrialBundle(unittest.TestCase):
                 else:
                     self.assertEqual(item.external_attr >> 16, stat.S_IFREG | 0o600)
                     self.assertEqual(bundle.read(item), expected[item.filename])
-            bundle.extractall(self.home / "Unpacked trial")
+            bundle.extractall(self.home / "Unpacked gateway")
         for name, content in expected.items():
-            self.assertEqual((self.home / "Unpacked trial" / name).read_bytes(), content)
+            self.assertEqual((self.home / "Unpacked gateway" / name).read_bytes(), content)
 
     def test_reproducible_without_overwrite(self):
         other = self.home / "Second"
-        self.assertEqual(build_trial.build(self.target), build_trial.build(other))
+        self.assertEqual(build_bundle.build(self.target), build_bundle.build(other))
         first = (self.target / ARCHIVE).read_bytes()
         self.assertEqual(first, (other / ARCHIVE).read_bytes())
         with self.assertRaises(FileExistsError):
-            build_trial.build(self.target)
+            build_bundle.build(self.target)
         self.assertEqual((self.target / ARCHIVE).read_bytes(), first)
 
     def test_refuse_unsafe_or_incomplete_inputs(self):
@@ -86,11 +83,13 @@ class TrialBundle(unittest.TestCase):
         alias.symlink_to(self.home)
         for target in (Path("relative"), alias / "bundle", Path.cwd() / "release"):
             with self.assertRaises(ValueError):
-                build_trial.build(target)
+                build_bundle.build(target)
         with patch.object(build_plugin, "contents", side_effect=ValueError("Invalid sources")):
             with self.assertRaises(ValueError):
-                build_trial.build(self.target)
+                build_bundle.build(self.target)
         self.assertFalse(self.target.exists())
+        self.assertFalse(Path("docs/trial").exists())
+        self.assertFalse(Path("tools/build_trial.py").exists())
 
 
 if __name__ == "__main__":

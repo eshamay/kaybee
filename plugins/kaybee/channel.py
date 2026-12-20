@@ -7,6 +7,7 @@ import re
 import socket
 import struct
 import sys
+import time
 
 
 def _check(condition):
@@ -28,6 +29,23 @@ def _peer(sock, owner_uid):
     pid = sock.getsockopt(0, 2)
     _check(pid > 0)
     return pid
+
+
+def consume(address, owner_uid, op):
+    """Use an owner offer on this one stream. A mismatch abandons the offer."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5)
+        sock.connect(address)
+        pid = _peer(sock, owner_uid)
+        deadline = time.monotonic() + 5
+        offer = bytearray()
+        while len(offer) < 80:
+            sock.settimeout(max(0, deadline - time.monotonic()))
+            part = sock.recv(80 - len(offer))
+            _check(part)
+            offer.extend(part)
+        _check(offer[:16] == op.encode("ascii").ljust(16) and _peer(sock, owner_uid) == pid)
+        return request(sock, owner_uid, offer[16:].decode("ascii"))
 
 
 def request(sock, owner_uid, handle):

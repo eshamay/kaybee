@@ -11,11 +11,11 @@ Suppose a museum bulletin says the hall opens Friday and the display case stays 
 
 See the [versioned CLI](docs/cli-contract.md) for automated local intake and search.
 
-## Try the Codex plugin
+## Gateway client
 
-The [0.2.0 trial](docs/release.md) brings four skills to Codex CLI on a specific Apple silicon Mac toolchain. Use the [quickstart](docs/trial/QUICKSTART.md) from the extracted trial ZIP. Try the museum example, then ask a question across your own disposable text and Markdown. Keep originals elsewhere. Trial collections use K1 and have no supported backup, restore or migration path.
+The [plugin](docs/plugin.md) uses a foreground MCP adapter and the [local owner gateway](docs/local-access.md). Its four skills can request only operations already prepared by the owner. The client contains no storage engine or installer. See the [change notes](docs/release.md) for the switch from the earlier client.
 
-For a local build from source, create an empty, private directory outside the checkout with mode 0700. Run `python3 -I -S -B tools/build_trial.py /absolute/path/to/private/new-build` with a new child path. Verify the adjacent SHA-256 file and unzip into a fresh directory. See the [plugin guide](docs/plugin.md) for runtime details.
+Use disposable synthetic examples only. The tests run a staged client against a separate owner process on the target Mac. No installed host, personal use or durable storage is qualified.
 
 ## Try the standalone CLI
 

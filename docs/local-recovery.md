@@ -1,6 +1,6 @@
 # Owner recovery exercises for K1
 
-Use this API only with disposable synthetic evidence on the [K1 runtime](local-format.md#selection-and-transactions). The module runs from the source checkout. The trial package and its skills have no maintenance commands.
+Use this API only with disposable synthetic evidence on the [K1 runtime](local-format.md#selection-and-transactions). The module runs from the source checkout. The gateway client and its skills have no maintenance commands.
 
 **All copies here are plaintext.** The controller, witness and storage run under one account. A successful exercise proves neither encrypted custody nor recovery after losing that account, the witness or the device. Durable use would require separately managed encrypted storage, independent recovery access, a protected current checkpoint and recovery tests through the deployed owner interface. Keep original files and owner writing separately.
 

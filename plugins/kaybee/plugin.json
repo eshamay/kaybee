@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "kaybee",
-  "version": "0.2.0",
-  "description": "Ask questions across local text and Markdown, inspect exact quotations and draft with citations. For disposable trial collections only.",
+  "description": "Use a local owner-approved channel with synthetic Kaybee evidence.",
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "Kaybee"
+        "displayName": "Kaybee Gateway"
       }
     }
-  }
+  },
+  "name": "kaybee",
+  "version": "0.4.0"
 }

@@ -243,7 +243,7 @@ class Integrated(Owner, unittest.TestCase):
         self.restart()
         self.assertEqual(self.read()["cutoff"], 0)
         ticket, _ = self.prepare()
-        target = fixture(self.parent / "new build", "0.3.1")
+        target = fixture(self.parent / "new build", "0.4.1")
         with self.gateway.owner("status") as session:
             def backup():
                 latest = self.vault.backup(session)
@@ -255,7 +255,7 @@ class Integrated(Owner, unittest.TestCase):
             self.call(ticket)
         self.restart()
         ticket, _ = self.prepare()
-        client = target.root / "cache/0.3.1/channel.py"
+        client = target.root / "cache/0.4.1/channel.py"
         client.chmod(0o600)
         client.write_bytes(b"tampered")
         with self.assertRaises(ValueError):
